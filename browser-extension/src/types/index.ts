@@ -88,6 +88,13 @@ export interface AuthStatusResponse {
   token?: string | null;
 }
 
+export interface LinkPreviewData {
+  platform: string;
+  title: string | null;
+  description: string | null;
+  imageUrl: string | null;
+}
+
 // Runtime message types
 export type ExtensionMessage =
   | { type: 'AUTH_GET_STATUS' }
@@ -104,5 +111,8 @@ export type ExtensionMessage =
       };
     }
   | { type: 'BOOKMARK_LIST_RECENT'; payload?: { limit?: number } }
+  | { type: 'BOOKMARK_LIST_ALL'; payload?: { platform?: string; category?: string; is_favorite?: boolean; limit?: number } }
+  | { type: 'BOOKMARK_TOGGLE_FAVORITE'; payload: { id: string; is_favorite: boolean } }
+  | { type: 'BOOKMARK_DELETE'; payload: { id: string } }
   | { type: 'PENDING_GET_COUNT' }
   | { type: 'PENDING_PROCESS_ALL' };
