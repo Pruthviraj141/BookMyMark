@@ -7,6 +7,7 @@ import { BrowserApiService } from '../services/browser-api.service.js';
 interface ProductionRecentBookmarksProps {
   bookmarks: Bookmark[];
   loading: boolean;
+  totalCount?: number;
   onRefresh: () => Promise<void>;
   onNotify: (msg: string) => void;
 }
@@ -30,11 +31,14 @@ function formatRelativeTime(dateString: string): string {
 export const ProductionRecentBookmarks: React.FC<ProductionRecentBookmarksProps> = ({
   bookmarks,
   loading,
+  totalCount,
   onRefresh,
   onNotify
 }) => {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
+
+  const displayCount = typeof totalCount === 'number' ? totalCount : bookmarks.length;
 
   const handleCopy = async (id: string, url: string) => {
     const success = await BrowserApiService.copyToClipboard(url);
@@ -59,10 +63,13 @@ export const ProductionRecentBookmarks: React.FC<ProductionRecentBookmarksProps>
       <div className="flex items-center justify-between mb-2.5">
         <div className="flex items-center gap-1.5">
           <h2 className="text-[12px] font-bold text-[var(--text-primary)] uppercase tracking-wider">
-            Library Bookmarks
+            Recent Bookmarks
           </h2>
-          <span className="text-[10px] font-semibold px-1.5 py-0.2 rounded-full bg-[var(--accent-badge-bg)] text-[var(--accent-badge-fg)]">
-            {bookmarks.length}
+          <span
+            className="text-[10px] font-semibold px-1.5 py-0.2 rounded-full bg-[var(--accent-badge-bg)] text-[var(--accent-badge-fg)] transition-all duration-200"
+            title={`${displayCount} total saved bookmarks`}
+          >
+            {displayCount}
           </span>
         </div>
 
