@@ -1,13 +1,13 @@
-import React from 'react';
-import { LogOut, User } from 'lucide-react';
+import { LogOut, User, ExternalLink } from 'lucide-react';
 import type { AppUser } from '../types/index.js';
 
 interface HeaderProps {
   user: AppUser | null;
   onSignOut?: () => Promise<void>;
+  onOpenLibrary?: () => void;
 }
 
-export const Header: React.FC<HeaderProps> = ({ user, onSignOut }) => {
+export const Header: React.FC<HeaderProps> = ({ user, onSignOut, onOpenLibrary }) => {
   return (
     <header className="px-4 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between bg-[var(--bg-primary)]">
       <div className="flex items-center gap-2.5">
@@ -30,27 +30,24 @@ export const Header: React.FC<HeaderProps> = ({ user, onSignOut }) => {
             BookMyMark
           </span>
           <span className="text-[10px] text-[var(--text-secondary)] font-normal tracking-normal mt-0.5 leading-none">
-            {user ? 'Cloud Synchronised' : 'Desktop Companion'}
+            Everything worth keeping.
           </span>
         </div>
       </div>
 
       {user ? (
         <div className="flex items-center gap-2">
-          <div className="flex items-center gap-1.5 px-2 py-1 rounded-md bg-[var(--bg-secondary)] border border-[var(--border-subtle)]">
-            {user.avatar_url ? (
-              <img
-                src={user.avatar_url}
-                alt=""
-                className="w-3.5 h-3.5 rounded-full object-cover"
-              />
-            ) : (
-              <User className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-            )}
-            <span className="text-[11px] font-medium text-[var(--text-primary)] max-w-[90px] truncate" title={user.email || user.name}>
-              {user.name || user.email?.split('@')[0]}
-            </span>
-          </div>
+          {onOpenLibrary && (
+            <button
+              type="button"
+              onClick={onOpenLibrary}
+              title="Open full desktop library in new tab"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[var(--btn-primary-bg)] text-[var(--btn-primary-fg)] hover:opacity-90 active:scale-[0.98] text-[11px] font-medium transition-all cursor-pointer shadow-2xs"
+            >
+              <ExternalLink className="w-3 h-3" />
+              <span>Open Library</span>
+            </button>
+          )}
 
           {onSignOut && (
             <button
