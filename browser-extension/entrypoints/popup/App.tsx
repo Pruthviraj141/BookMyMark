@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { browser } from 'wxt/browser';
 import type { Bookmark, ActiveTabInfo, AppUser } from '../../src/types/index.js';
 import { getSupabase } from '../../src/services/supabase-client.js';
 import { AuthService } from '../../src/services/auth.service.js';
@@ -9,7 +10,6 @@ import { Header } from '../../src/components/Header.js';
 import { CurrentPageSection } from '../../src/components/CurrentPageSection.js';
 import { ProductionRecentBookmarks } from '../../src/components/ProductionRecentBookmarks.js';
 import { SignInSection } from '../../src/components/SignInSection.js';
-import { StatusNotice } from '../../src/components/StatusNotice.js';
 import { Toast } from '../../src/components/Toast.js';
 
 export const App: React.FC = () => {
@@ -21,6 +21,7 @@ export const App: React.FC = () => {
   const [loadingTab, setLoadingTab] = useState(true);
 
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
+  const [totalCount, setTotalCount] = useState<number | null>(null);
   const [loadingBookmarks, setLoadingBookmarks] = useState(false);
   const [pendingCount, setPendingCount] = useState(0);
 
@@ -48,8 +49,12 @@ export const App: React.FC = () => {
     if (!isAuthenticated) return;
     setLoadingBookmarks(true);
     try {
-      const list = await ProductionBookmarksService.listRecentBookmarks(10);
+      const [list, count] = await Promise.all([
+        ProductionBookmarksService.listRecentBookmarks(25),
+        ProductionBookmarksService.getTotalCount()
+      ]);
       setBookmarks(list);
+      setTotalCount(count);
     } finally {
       setLoadingBookmarks(false);
     }
@@ -107,6 +112,7 @@ export const App: React.FC = () => {
               if (prev.some((b) => b.id === created.id)) return prev;
               return [created, ...prev];
             });
+            setTotalCount((prev) => (prev !== null ? prev + 1 : 1));
           } else if (payload.eventType === 'UPDATE') {
             const updated = payload.new as Bookmark;
             setBookmarks((prev) =>
@@ -116,6 +122,7 @@ export const App: React.FC = () => {
             const deletedId = (payload.old as { id: string })?.id;
             if (deletedId) {
               setBookmarks((prev) => prev.filter((b) => b.id !== deletedId));
+              setTotalCount((prev) => (prev !== null && prev > 0 ? prev - 1 : 0));
             }
           }
         }
@@ -149,6 +156,7 @@ export const App: React.FC = () => {
         setPendingCount(cnt);
       } else {
         showToast('Saved to BookMyMark ✓');
+        setTotalCount((prev) => (prev !== null ? prev + 1 : 1));
         // Refresh library list
         await loadBookmarks();
       }
@@ -171,6 +179,7 @@ export const App: React.FC = () => {
     setIsAuthenticated(false);
     setUser(null);
     setBookmarks([]);
+    setTotalCount(null);
     showToast('Signed out');
   };
 
@@ -183,9 +192,22 @@ export const App: React.FC = () => {
     )
   );
 
+  const handleOpenLibrary = async () => {
+    try {
+      const url = (browser.runtime as any).getURL('/library.html');
+      await browser.tabs.create({ url, active: true });
+    } catch (err) {
+      console.warn('Could not open library tab:', err);
+    }
+  };
+
   return (
     <div className="flex flex-col w-[380px] min-h-[480px] max-h-[600px] bg-[var(--bg-primary)]">
-      <Header user={user} onSignOut={isAuthenticated ? handleSignOut : undefined} />
+      <Header
+        user={user}
+        onSignOut={isAuthenticated ? handleSignOut : undefined}
+        onOpenLibrary={isAuthenticated ? handleOpenLibrary : undefined}
+      />
 
       {!authLoading && !isAuthenticated ? (
         <SignInSection onSignInSuccess={handleSignInSuccess} pendingCount={pendingCount} />
@@ -202,13 +224,13 @@ export const App: React.FC = () => {
           <ProductionRecentBookmarks
             bookmarks={bookmarks}
             loading={loadingBookmarks}
+            totalCount={totalCount !== null ? totalCount : bookmarks.length}
             onRefresh={loadBookmarks}
             onNotify={showToast}
           />
         </>
       )}
 
-      <StatusNotice isAuthenticated={isAuthenticated} />
       <Toast message={toastMessage} />
     </div>
   );
