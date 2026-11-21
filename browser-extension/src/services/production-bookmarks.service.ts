@@ -134,7 +134,43 @@ export class ProductionBookmarksService {
   /**
    * Fetch recent production bookmarks for current authenticated user
    */
-  static async listRecentBookmarks(limit: number = 10): Promise<Bookmark[]> {
+  static async listRecentBookmarks(limit: number = 20): Promise<Bookmark[]> {
+    return this.listAllBookmarks({ limit });
+  }
+
+  /**
+   * Get total count of bookmarks for current authenticated user
+   */
+  static async getTotalCount(): Promise<number> {
+    const auth = await AuthService.getAuthStatus();
+    if (!auth.isAuthenticated || !auth.user) {
+      return 0;
+    }
+
+    try {
+      const supabase = getSupabase();
+      const { count, error } = await supabase
+        .from('bookmarks')
+        .select('*', { count: 'exact', head: true })
+        .eq('user_id', auth.user.id);
+
+      if (error) throw error;
+      return typeof count === 'number' ? count : 0;
+    } catch (err) {
+      console.warn('[BookMyMark] Error getting bookmark count:', err);
+      return 0;
+    }
+  }
+
+  /**
+   * Fetch all production bookmarks with optional filtering
+   */
+  static async listAllBookmarks(options?: {
+    platform?: string;
+    category?: string;
+    is_favorite?: boolean;
+    limit?: number;
+  }): Promise<Bookmark[]> {
     const auth = await AuthService.getAuthStatus();
     if (!auth.isAuthenticated || !auth.user) {
       return [];
@@ -142,19 +178,206 @@ export class ProductionBookmarksService {
 
     try {
       const supabase = getSupabase();
-      const { data, error } = await supabase
+      let query = supabase
         .from('bookmarks')
         .select('*')
         .eq('user_id', auth.user.id)
-        .order('created_at', { ascending: false })
-        .limit(limit);
+        .order('created_at', { ascending: false });
 
+      if (options?.platform && options.platform !== 'all') {
+        query = query.eq('platform', options.platform);
+      }
+
+      if (options?.category) {
+        query = query.eq('category', options.category);
+      }
+
+      if (options?.is_favorite) {
+        query = query.eq('is_favorite', true);
+      }
+
+      if (options?.limit) {
+        query = query.limit(options.limit);
+      } else {
+        query = query.limit(200);
+      }
+
+      const { data, error } = await query;
       if (error) throw error;
-      return data || [];
+      return (data || []) as Bookmark[];
     } catch (err) {
       console.warn('[BookMyMark] Error listing bookmarks:', err);
       return [];
     }
+  }
+
+  /**
+   * Toggle favorite status in Supabase PostgreSQL
+   */
+  static async toggleFavorite(id: string, isFavorite: boolean): Promise<boolean> {
+    const auth = await AuthService.getAuthStatus();
+    if (!auth.isAuthenticated || !auth.user) return false;
+
+    try {
+      const supabase = getSupabase();
+      const { error } = await supabase
+        .from('bookmarks')
+        .update({
+          is_favorite: isFavorite,
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', id)
+        .eq('user_id', auth.user.id);
+
+      if (error) throw error;
+      return true;
+    } catch (err) {
+      console.warn('[BookMyMark] Error toggling favorite:', err);
+      return false;
+    }
+  }
+
+  /**
+   * Delete a bookmark from Supabase PostgreSQL
+   */
+  static async deleteBookmark(id: string): Promise<boolean> {
+    const auth = await AuthService.getAuthStatus();
+    if (!auth.isAuthenticated || !auth.user) return false;
+
+    try {
+      const supabase = getSupabase();
+      const { error } = await supabase
+        .from('bookmarks')
+        .delete()
+        .eq('id', id)
+        .eq('user_id', auth.user.id);
+
+      if (error) throw error;
+      return true;
+    } catch (err) {
+      console.warn('[BookMyMark] Error deleting bookmark:', err);
+      return false;
+    }
+  }
+
+  /**
+   * Update bookmark details (title, notes, tags, category)
+   */
+  static async updateBookmark(
+    id: string,
+    updates: {
+      title?: string | null;
+      notes?: string | null;
+      tags?: string[];
+      category?: string | null;
+    }
+  ): Promise<Bookmark | null> {
+    const auth = await AuthService.getAuthStatus();
+    if (!auth.isAuthenticated || !auth.user) return null;
+
+    try {
+      const supabase = getSupabase();
+      const { data, error } = await supabase
+        .from('bookmarks')
+        .update({
+          ...updates,
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', id)
+        .eq('user_id', auth.user.id)
+        .select()
+        .single();
+
+      if (error) throw error;
+      return data as Bookmark;
+    } catch (err) {
+      console.warn('[BookMyMark] Error updating bookmark:', err);
+      return null;
+    }
+  }
+
+  /**
+   * Extract YouTube video ID client-side
+   */
+  static extractYouTubeVideoId(url: string): string | null {
+    try {
+      const parsed = new URL(url);
+      const host = parsed.hostname.toLowerCase().replace('www.', '');
+
+      if (host === 'youtu.be') {
+        const id = parsed.pathname.slice(1).split('/')[0].split('?')[0];
+        return id && id.length >= 8 && id.length <= 15 ? id : null;
+      }
+
+      if (host === 'youtube.com' || host === 'm.youtube.com') {
+        if (parsed.pathname === '/watch') {
+          const id = parsed.searchParams.get('v');
+          return id && id.length >= 8 && id.length <= 15 ? id : null;
+        }
+        if (parsed.pathname.startsWith('/shorts/')) {
+          const id = parsed.pathname.split('/shorts/')[1].split('/')[0].split('?')[0];
+          return id && id.length >= 8 && id.length <= 15 ? id : null;
+        }
+        if (parsed.pathname.startsWith('/embed/')) {
+          const id = parsed.pathname.split('/embed/')[1].split('/')[0].split('?')[0];
+          return id && id.length >= 8 && id.length <= 15 ? id : null;
+        }
+      }
+    } catch {}
+    return null;
+  }
+
+  /**
+   * In-memory session preview cache (never saved to database)
+   */
+  private static previewMemoryCache = new Map<string, Promise<{ platform: string; title: string | null; description: string | null; imageUrl: string | null } | null>>();
+
+  /**
+   * Resolve link preview (Client-side YouTube instant resolution + Cloudflare Worker link-preview fallback)
+   */
+  static async getLinkPreview(url: string | null | undefined): Promise<{ platform: string; title: string | null; description: string | null; imageUrl: string | null } | null> {
+    if (!url) return null;
+
+    let promise = this.previewMemoryCache.get(url);
+    if (promise) return promise;
+
+    promise = (async () => {
+      // 1. YouTube instant client-side resolution
+      const ytId = this.extractYouTubeVideoId(url);
+      if (ytId) {
+        return {
+          platform: 'youtube',
+          title: null,
+          description: null,
+          imageUrl: `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`
+        };
+      }
+
+      // 2. Fetch display preview from worker
+      try {
+        const res = await fetch(`${CONFIG.API_BASE_URL}/api/link-preview?url=${encodeURIComponent(url)}`, {
+          headers: { Accept: 'application/json' },
+          signal: AbortSignal.timeout(5000)
+        });
+
+        if (!res.ok) return null;
+        const json = await res.json();
+        if (json?.success && json.data) {
+          return {
+            platform: json.data.platform || 'website',
+            title: json.data.title || null,
+            description: json.data.description || null,
+            imageUrl: json.data.imageUrl || null
+          };
+        }
+      } catch {
+        // Fallback gracefully on timeout / network error
+      }
+      return null;
+    })();
+
+    this.previewMemoryCache.set(url, promise);
+    return promise;
   }
 
   /**
