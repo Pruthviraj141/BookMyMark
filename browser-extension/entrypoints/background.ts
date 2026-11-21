@@ -183,6 +183,21 @@ export default defineBackground(() => {
             sendResponse({ bookmarks: list });
             break;
           }
+          case 'BOOKMARK_LIST_ALL': {
+            const list = await ProductionBookmarksService.listAllBookmarks(msg.payload);
+            sendResponse({ bookmarks: list });
+            break;
+          }
+          case 'BOOKMARK_TOGGLE_FAVORITE': {
+            const success = await ProductionBookmarksService.toggleFavorite(msg.payload.id, msg.payload.is_favorite);
+            sendResponse({ success });
+            break;
+          }
+          case 'BOOKMARK_DELETE': {
+            const success = await ProductionBookmarksService.deleteBookmark(msg.payload.id);
+            sendResponse({ success });
+            break;
+          }
           case 'PENDING_GET_COUNT': {
             const count = await PendingQueueService.getCount();
             sendResponse({ count });
