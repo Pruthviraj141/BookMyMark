@@ -61,22 +61,77 @@ vi.mock('../src/services/supabase-client.js', () => ({
           }
         })
       }),
-      select: () => ({
-        eq: (col1: string, val1: any) => ({
-          eq: (col2: string, val2: any) => ({
-            maybeSingle: async () => {
-              const found = mockDbBookmarks.find((b) => b[col1] === val1 && b[col2] === val2);
-              return { data: found || null, error: null };
+      select: (_cols?: string, options?: { count?: string; head?: boolean }) => {
+        let filters: { col: string; val: any }[] = [];
+        const builder = {
+          eq: (col: string, val: any) => {
+            filters.push({ col, val });
+            return builder;
+          },
+          order: () => builder,
+          limit: async (limit: number) => {
+            let matches = [...mockDbBookmarks];
+            for (const f of filters) {
+              matches = matches.filter((b) => b[f.col] === f.val);
+            }
+            return { data: matches.slice(0, limit), error: null };
+          },
+          maybeSingle: async () => {
+            let matches = [...mockDbBookmarks];
+            for (const f of filters) {
+              matches = matches.filter((b) => b[f.col] === f.val);
+            }
+            return { data: matches[0] || null, error: null };
+          },
+          then: (resolve: any) => {
+            let matches = [...mockDbBookmarks];
+            for (const f of filters) {
+              matches = matches.filter((b) => b[f.col] === f.val);
+            }
+            if (options?.head) {
+              return Promise.resolve(resolve({ count: matches.length, data: null, error: null }));
+            }
+            return Promise.resolve(resolve({ data: matches, count: matches.length, error: null }));
+          }
+        };
+        return builder;
+      },
+      update: (updates: any) => {
+        let filters: { col: string; val: any }[] = [];
+        const builder = {
+          eq: (col: string, val: any) => {
+            filters.push({ col, val });
+            return builder;
+          },
+          select: () => ({
+            single: async () => {
+              const item = mockDbBookmarks.find((b) => filters.every((f) => b[f.col] === f.val));
+              if (item) Object.assign(item, updates);
+              return { data: item || null, error: null };
             }
           }),
-          order: () => ({
-            limit: async (limit: number) => {
-              const matches = mockDbBookmarks.filter((b) => b[col1] === val1).slice(0, limit);
-              return { data: matches, error: null };
-            }
-          })
-        })
-      })
+          then: (resolve: any) => {
+            const item = mockDbBookmarks.find((b) => filters.every((f) => b[f.col] === f.val));
+            if (item) Object.assign(item, updates);
+            return Promise.resolve(resolve({ data: null, error: null }));
+          }
+        };
+        return builder;
+      },
+      delete: () => {
+        let filters: { col: string; val: any }[] = [];
+        const builder = {
+          eq: (col: string, val: any) => {
+            filters.push({ col, val });
+            return builder;
+          },
+          then: (resolve: any) => {
+            mockDbBookmarks = mockDbBookmarks.filter((b) => !filters.every((f) => b[f.col] === f.val));
+            return Promise.resolve(resolve({ data: null, error: null }));
+          }
+        };
+        return builder;
+      }
     })
   })
 }));
@@ -198,5 +253,71 @@ describe('Production Bookmarks Service', () => {
     expect(res.success).toBe(false);
     expect(res.error).toBeDefined();
     expect(mockDbBookmarks.length).toBe(0);
+  });
+
+  it('should correctly extract YouTube video IDs from various formats client-side', () => {
+    expect(ProductionBookmarksService.extractYouTubeVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ')).toBe('dQw4w9WgXcQ');
+    expect(ProductionBookmarksService.extractYouTubeVideoId('https://youtu.be/dQw4w9WgXcQ')).toBe('dQw4w9WgXcQ');
+    expect(ProductionBookmarksService.extractYouTubeVideoId('https://youtube.com/shorts/dQw4w9WgXcQ')).toBe('dQw4w9WgXcQ');
+    expect(ProductionBookmarksService.extractYouTubeVideoId('https://example.com/not-youtube')).toBeNull();
+  });
+
+  it('should resolve YouTube previews client-side without worker fetch', async () => {
+    const preview = await ProductionBookmarksService.getLinkPreview('https://www.youtube.com/watch?v=dQw4w9WgXcQ');
+    expect(preview).toBeDefined();
+    expect(preview?.platform).toBe('youtube');
+    expect(preview?.imageUrl).toBe('https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg');
+  });
+
+  it('should toggle favorite status in database', async () => {
+    mockDbBookmarks.push({
+      id: 'bmk-fav-1',
+      user_id: 'user-uuid-1234',
+      original_url: 'https://example.com/fav',
+      is_favorite: false
+    });
+
+    const success = await ProductionBookmarksService.toggleFavorite('bmk-fav-1', true);
+    expect(success).toBe(true);
+    expect(mockDbBookmarks[0].is_favorite).toBe(true);
+  });
+
+  it('should delete a bookmark from database', async () => {
+    mockDbBookmarks.push({
+      id: 'bmk-del-1',
+      user_id: 'user-uuid-1234',
+      original_url: 'https://example.com/delete-me'
+    });
+    expect(mockDbBookmarks.length).toBe(1);
+
+    const success = await ProductionBookmarksService.deleteBookmark('bmk-del-1');
+    expect(success).toBe(true);
+    expect(mockDbBookmarks.length).toBe(0);
+  });
+
+  it('should list all bookmarks filtered by category and favorite', async () => {
+    mockDbBookmarks.push(
+      { id: '1', user_id: 'user-uuid-1234', original_url: 'https://a.com', category: 'Tech', is_favorite: true },
+      { id: '2', user_id: 'user-uuid-1234', original_url: 'https://b.com', category: 'Design', is_favorite: false },
+      { id: '3', user_id: 'user-uuid-1234', original_url: 'https://c.com', category: 'Tech', is_favorite: false }
+    );
+
+    const techBookmarks = await ProductionBookmarksService.listAllBookmarks({ category: 'Tech' });
+    expect(techBookmarks.length).toBe(2);
+
+    const favBookmarks = await ProductionBookmarksService.listAllBookmarks({ is_favorite: true });
+    expect(favBookmarks.length).toBe(1);
+    expect(favBookmarks[0].id).toBe('1');
+  });
+
+  it('should return exact total count of user bookmarks', async () => {
+    mockDbBookmarks.push(
+      { id: '1', user_id: 'user-uuid-1234', original_url: 'https://a.com' },
+      { id: '2', user_id: 'user-uuid-1234', original_url: 'https://b.com' },
+      { id: '3', user_id: 'other-user', original_url: 'https://c.com' }
+    );
+
+    const count = await ProductionBookmarksService.getTotalCount();
+    expect(count).toBe(2);
   });
 });
