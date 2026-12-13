@@ -154,13 +154,32 @@ export class ExtractorService {
   }
 
   /**
-   * Resolves Instagram Posts and Reels via official embed page, OpenGraph & oEmbed
+   * Resolves Instagram Posts and Reels via redirect resolution, official embed page, OpenGraph & oEmbed
    */
   private static async resolveInstagram(
     url: string,
     sharedText?: string | null
   ): Promise<EnrichedMetadata | null> {
-    const match = url.match(/\/(reel|reels|p|tv|share\/reel)\/([a-zA-Z0-9_-]+)/i);
+    let resolvedUrl = url;
+    if (/\/share\//i.test(url) && isSafePublicUrl(url)) {
+      try {
+        const redirRes = await fetch(url, {
+          headers: {
+            'User-Agent': this.BROWSER_UA,
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
+          },
+          redirect: 'follow',
+          signal: AbortSignal.timeout(4000)
+        });
+        if (redirRes.url && isSafePublicUrl(redirRes.url)) {
+          resolvedUrl = redirRes.url;
+        }
+      } catch {
+        // Continue with original URL
+      }
+    }
+
+    const match = resolvedUrl.match(/\/(reel|reels|p|tv)\/([a-zA-Z0-9_-]+)/i);
     const shortcode = match ? match[2] : null;
 
     let title: string | null = null;
@@ -183,9 +202,10 @@ export class ExtractorService {
     }
 
     if (shortcode) {
-      // 2. Method A: Instagram Embed Captioned endpoints
+      // 2. Method A: Instagram Embed endpoints (captioned + plain fallback)
       const embedUrls = [
         `https://www.instagram.com/reel/${shortcode}/embed/captioned/`,
+        `https://www.instagram.com/reel/${shortcode}/embed/`,
         `https://www.instagram.com/p/${shortcode}/embed/captioned/`
       ];
 
@@ -213,9 +233,9 @@ export class ExtractorService {
               } else {
                 const matchImg =
                   html.match(/class=["\x27]EmbeddedMediaImage["\x27][^>]*src=["\x27]([^"\x27]+)["\x27]/i) ||
-                  html.match(/"display_url":"(https:\/\/[^"\\]+cdninstagram[^"\\]+)"/i);
+                  html.match(/"(?:display_url|thumbnail_src|image_src)":"(https:\/\/[^"\\]+(?:cdninstagram|fbcdn)[^"\\]+)"/i);
                 if (matchImg && matchImg[1]) {
-                  const cleaned = matchImg[1].replace(/\\\//g, '/').replace(/&amp;/g, '&');
+                  const cleaned = matchImg[1].replace(/\\\//g, '/').replace(/\\u0026/g, '&').replace(/&amp;/g, '&');
                   if (isValidHttpUrl(cleaned) && !cleaned.includes('rsrc.php')) {
                     thumbnailUrl = cleaned;
                   }

@@ -330,11 +330,15 @@ export class BookmarksService {
    * 5. DELETE BOOKMARK
    */
   static async deleteBookmark(userId: string, id: string): Promise<boolean> {
-    // 1. Remove from local store immediately
+    // 1. Capture cover path before removing locally
+    const existing = LocalDbService.getBookmarks(userId).find((b) => b.id === id);
+    const coverPath = existing?.cover_storage_path;
+
+    // 2. Remove from local store immediately
     LocalDbService.removeBookmark(userId, id);
     bookmarkEvents.emit('deleted', id);
 
-    // 2. Direct Supabase DELETE
+    // 3. Direct Supabase DELETE + optional cover cleanup
     try {
       const { error } = await supabase
         .from('bookmarks')
@@ -343,6 +347,9 @@ export class BookmarksService {
         .eq('user_id', userId);
 
       if (error) throw error;
+      if (coverPath) {
+        supabase.storage.from('bookmark-covers').remove([coverPath]).catch(() => {});
+      }
       return true;
     } catch (err) {
       LocalDbService.enqueueSyncAction(userId, {

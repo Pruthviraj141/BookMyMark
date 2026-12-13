@@ -7,6 +7,7 @@ import { isValidHttpUrl, isSafePublicUrl } from './utils/url.utils.js';
 import { PlatformService } from './services/platform.service.js';
 import { ExtractorService } from './services/extractor.service.js';
 import { GroqClassifierService } from './services/groq-classifier.service.js';
+import { CoverService, COVER_BUCKET_NAME } from './services/cover.service.js';
 
 export interface Env {
   SUPABASE_URL: string;
@@ -139,6 +140,80 @@ app.get('/api/link-preview', async (c) => {
       'X-Cache': 'MISS'
     });
   }
+});
+
+// 3b. Edge-Cached Cover Image Proxy (serves <=100KB covers from Supabase bookmark-covers)
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const COVER_FILE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(webp|jpg|jpeg|png|gif)$/i;
+
+const MIME_BY_EXT: Record<string, string> = {
+  webp: 'image/webp',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  gif: 'image/gif'
+};
+
+app.get('/api/covers/:userId/:filename', async (c) => {
+  const userId = c.req.param('userId');
+  const filename = c.req.param('filename');
+
+  if (!UUID_RE.test(userId) || !COVER_FILE_RE.test(filename)) {
+    return c.json({ error: 'Invalid cover path' }, 400);
+  }
+
+  const cacheKey = new Request(c.req.url, { method: 'GET' });
+  let cache: any = null;
+  try {
+    // @ts-ignore
+    cache = typeof caches !== 'undefined' ? caches.default : null;
+    if (cache) {
+      const cachedRes = await cache.match(cacheKey);
+      if (cachedRes) {
+        const res = new Response(cachedRes.body, cachedRes);
+        res.headers.set('X-Cache', 'HIT');
+        res.headers.set('Access-Control-Allow-Origin', '*');
+        res.headers.set('Cross-Origin-Resource-Policy', 'cross-origin');
+        return res;
+      }
+    }
+  } catch {}
+
+  const secretKey = c.env.SUPABASE_SECRET_KEY;
+  if (!secretKey) {
+    return c.json({ error: 'Storage access unconfigured' }, 500);
+  }
+
+  const adminClient = createClient(c.env.SUPABASE_URL, secretKey, {
+    auth: { persistSession: false, autoRefreshToken: false }
+  });
+
+  const storagePath = `${userId}/${filename}`;
+  const { data, error } = await adminClient.storage.from(COVER_BUCKET_NAME).download(storagePath);
+  if (error || !data) {
+    return c.json({ error: 'Cover not found' }, 404);
+  }
+
+  const ext = filename.split('.').pop()?.toLowerCase() || 'webp';
+  const contentType = MIME_BY_EXT[ext] || data.type || 'image/webp';
+  const bytes = await data.arrayBuffer();
+
+  const response = new Response(bytes, {
+    status: 200,
+    headers: {
+      'Content-Type': contentType,
+      'Cache-Control': 'public, max-age=31536000, s-maxage=31536000, immutable',
+      'Access-Control-Allow-Origin': '*',
+      'Cross-Origin-Resource-Policy': 'cross-origin',
+      'X-Cache': 'MISS'
+    }
+  });
+
+  if (cache) {
+    c.executionCtx.waitUntil(cache.put(cacheKey, response.clone()));
+  }
+
+  return response;
 });
 
 // 4. Authentication Middleware for protected routes (Enrichment only)
@@ -293,7 +368,7 @@ async function enrichBookmark(
     // 1. Fetch current bookmark state and check for existing manual edits
     const { data: currentBookmark } = await supabase
       .from('bookmarks')
-      .select('category, tags, ai_status')
+      .select('category, tags, ai_status, cover_storage_path')
       .eq('id', bookmarkId)
       .eq('user_id', userId)
       .maybeSingle();
@@ -316,8 +391,32 @@ async function enrichBookmark(
       .eq('id', bookmarkId)
       .eq('user_id', userId);
 
-    // 2. Extract textual metadata only (no image saving)
+    // 2. Extract textual metadata and cover URL
     const metadata = await ExtractorService.extract(url, sharedText);
+
+    // 2b. Persist <=100KB cover to Supabase bookmark-covers storage (skip YouTube; CDN-cached via /api/covers)
+    let coverUpdate: {
+      cover_storage_path?: string;
+      cover_source?: string | null;
+      cover_status?: string;
+    } = {};
+
+    if ((!currentBookmark?.cover_storage_path || force) && metadata.thumbnail_url && metadata.platform !== 'youtube') {
+      const storedCover = await CoverService.persistCoverToStorage({
+        supabase,
+        userId,
+        bookmarkId,
+        thumbnailUrl: metadata.thumbnail_url,
+        platform: metadata.platform
+      });
+      if (storedCover) {
+        coverUpdate = {
+          cover_storage_path: storedCover.cover_storage_path,
+          cover_source: metadata.cover_source || metadata.platform,
+          cover_status: storedCover.cover_status
+        };
+      }
+    }
 
     // 3. Classify with low-token text-only Groq model
     const aiResult = await GroqClassifierService.classify(
@@ -352,6 +451,7 @@ async function enrichBookmark(
         summary: aiResult.summary,
         ai_status: finalStatus,
         ai_confidence: aiResult.confidence,
+        ...coverUpdate,
         updated_at: new Date().toISOString()
       })
       .eq('id', bookmarkId)
