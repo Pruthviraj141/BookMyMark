@@ -3,6 +3,7 @@ import { ArrowLeft, Layers } from 'lucide-react';
 import type { Bookmark } from '../../types/index.js';
 import { DesktopBookmarkCard } from './DesktopBookmarkCard.js';
 import { getCategoryTheme } from '../../utils/category-themes.js';
+import { ProductionBookmarksService } from '../../services/production-bookmarks.service.js';
 
 interface CategoriesScreenProps {
   bookmarks: Bookmark[];
@@ -39,8 +40,9 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({
       const existing = map.get(cat) || { count: 0, previewUrl: null, items: [] };
       existing.count += 1;
       existing.items.push(b);
-      if (!existing.previewUrl && b.thumbnail_url) {
-        existing.previewUrl = b.thumbnail_url;
+      const coverUrl = ProductionBookmarksService.getCoverUrl(b);
+      if (!existing.previewUrl && coverUrl) {
+        existing.previewUrl = coverUrl;
       }
       map.set(cat, existing);
     }

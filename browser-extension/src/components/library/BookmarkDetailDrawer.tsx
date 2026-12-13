@@ -34,7 +34,9 @@ export const BookmarkDetailDrawer: React.FC<BookmarkDetailDrawerProps> = ({
   const [copied, setCopied] = useState(false);
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
-  const [previewImage, setPreviewImage] = useState<string | null>(bookmark?.thumbnail_url || null);
+  const [imageError, setImageError] = useState(false);
+  const directCover = ProductionBookmarksService.getCoverUrl(bookmark);
+  const [previewImage, setPreviewImage] = useState<string | null>(directCover);
 
   const targetUrl = bookmark?.original_url || '';
 
@@ -49,14 +51,19 @@ export const BookmarkDetailDrawer: React.FC<BookmarkDetailDrawerProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  // Load preview image dynamically
+  // Load preview image: prefer permanent stored cover first
   useEffect(() => {
-    if (!bookmark) return;
-    if (bookmark.thumbnail_url) {
-      setPreviewImage(bookmark.thumbnail_url);
+    setImageError(false);
+    if (!bookmark) {
+      setPreviewImage(null);
+      return;
+    }
+    if (directCover) {
+      setPreviewImage(directCover);
       return;
     }
 
+    setPreviewImage(null);
     let isMounted = true;
     ProductionBookmarksService.getLinkPreview(targetUrl)
       .then((data) => {
@@ -69,7 +76,7 @@ export const BookmarkDetailDrawer: React.FC<BookmarkDetailDrawerProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [bookmark, targetUrl]);
+  }, [bookmark, targetUrl, directCover]);
 
   if (!isOpen || !bookmark) return null;
 
@@ -189,12 +196,21 @@ export const BookmarkDetailDrawer: React.FC<BookmarkDetailDrawerProps> = ({
         {/* Scrollable Content Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-5">
           {/* Cover Media Preview */}
-          {previewImage && (
-            <div className="w-full rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-secondary)] aspect-video max-h-[260px] flex items-center justify-center">
+          {previewImage && !imageError && (
+            <div
+              className={`w-full rounded-xl overflow-hidden border border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-center ${
+                bookmark.platform === 'instagram' || bookmark.platform === 'tiktok'
+                  ? 'aspect-[4/5] max-h-[340px]'
+                  : 'aspect-video max-h-[240px]'
+              }`}
+            >
               <img
                 src={previewImage}
-                alt=""
-                className="w-full h-full object-cover"
+                alt={bookmark.title || 'Bookmark cover'}
+                referrerPolicy="no-referrer"
+                crossOrigin="anonymous"
+                onError={() => setImageError(true)}
+                className="w-full h-full object-cover object-center"
               />
             </div>
           )}

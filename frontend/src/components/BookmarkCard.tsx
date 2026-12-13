@@ -3,6 +3,7 @@ import { PlatformBadge } from './PlatformBadge.js';
 import { formatRelativeTime } from '../utils/date.js';
 import { AlertCircle, Loader2, Heart } from 'lucide-react';
 import { api, type LinkPreviewData } from '../services/api.js';
+import { PreviewService } from '../services/preview.service.js';
 import { cleanCaption } from '../utils/text.js';
 import type { Bookmark } from '../types/index.js';
 
@@ -72,10 +73,16 @@ const BookmarkCardInner: React.FC<BookmarkCardProps> = ({ bookmark, onClick, onT
   const cardRef = React.useRef<HTMLDivElement>(null);
 
   const targetUrl = bookmark.url || bookmark.original_url || '';
+  const storedCoverUrl = PreviewService.getBookmarkCoverUrl(bookmark);
 
-  // 1. Shared IntersectionObserver: Trigger preview fetch when approaching viewport
+  // Reset image error if bookmark cover updates (e.g. via Realtime after AI enrichment)
   useEffect(() => {
-    if (bookmark.platform === 'youtube' || !cardRef.current) {
+    setImageError(false);
+  }, [bookmark.cover_storage_path, bookmark.thumbnail_url]);
+
+  // 1. Shared IntersectionObserver: Trigger preview fetch when approaching viewport (only if no stored cover)
+  useEffect(() => {
+    if (storedCoverUrl || bookmark.platform === 'youtube' || !cardRef.current) {
       setIsNearViewport(true);
       return;
     }
@@ -83,11 +90,11 @@ const BookmarkCardInner: React.FC<BookmarkCardProps> = ({ bookmark, onClick, onT
     return observeNearViewport(cardRef.current, () => {
       setIsNearViewport(true);
     });
-  }, [bookmark.platform]);
+  }, [storedCoverUrl, bookmark.platform]);
 
-  // 2. Fetch link preview data
+  // 2. Fetch link preview data only when we don't already have a persisted cover
   useEffect(() => {
-    if (!isNearViewport || !targetUrl) return;
+    if (storedCoverUrl || !isNearViewport || !targetUrl) return;
 
     let isMounted = true;
     getCachedLinkPreview(targetUrl)
@@ -101,10 +108,10 @@ const BookmarkCardInner: React.FC<BookmarkCardProps> = ({ bookmark, onClick, onT
     return () => {
       isMounted = false;
     };
-  }, [isNearViewport, targetUrl]);
+  }, [storedCoverUrl, isNearViewport, targetUrl]);
 
-  // Use preview imageUrl or legacy thumbnail
-  const activeImageUrl = !imageError ? preview?.imageUrl || bookmark.thumbnail_url : null;
+  // Prefer permanent edge-cached R2/Storage cover or YouTube URL before ephemeral link-preview
+  const activeImageUrl = !imageError ? (storedCoverUrl || preview?.imageUrl || null) : null;
 
   // Natural aspect ratio: portrait for Reels/TikTok, landscape for YouTube/Web
   const isPortraitContent = bookmark.platform === 'instagram' || bookmark.platform === 'tiktok';
@@ -148,17 +155,20 @@ const BookmarkCardInner: React.FC<BookmarkCardProps> = ({ bookmark, onClick, onT
       {/* Editorial Cover Image Container */}
       <div className={`relative w-full ${aspectClass} rounded-[10px] bg-muted/40 overflow-hidden flex items-center justify-center border border-border/40`}>
         {activeImageUrl ? (
-          <img
-            src={activeImageUrl}
-            alt={displayTitle || 'Bookmark preview'}
-            loading="lazy"
-            decoding="async"
-            referrerPolicy="no-referrer"
-            crossOrigin="anonymous"
-            onError={() => setImageError(true)}
-            className="w-full h-full object-cover"
-          />
-        ) : !preview && isNearViewport ? (
+          <>
+            <img
+              src={activeImageUrl}
+              alt={displayTitle || 'Bookmark preview'}
+              loading="lazy"
+              decoding="async"
+              referrerPolicy="no-referrer"
+              crossOrigin="anonymous"
+              onError={() => setImageError(true)}
+              className="w-full h-full object-cover object-center transition-transform duration-200 group-hover:scale-[1.02]"
+            />
+            <div className="pointer-events-none absolute inset-x-0 top-0 h-14 bg-gradient-to-b from-black/35 via-black/10 to-transparent" />
+          </>
+        ) : !storedCoverUrl && !preview && isNearViewport ? (
           <div className="w-full h-full flex flex-col items-center justify-center p-3 text-center bg-muted/30 relative">
             <PlatformBadge platform={bookmark.platform} showLabel={false} className="opacity-40 mb-1" />
             <div className="w-2/3 h-2.5 bg-muted rounded mb-1.5" />

@@ -17,13 +17,14 @@ export const DesktopBookmarkCard: React.FC<DesktopBookmarkCardProps> = ({
   onClick,
   onToggleFavorite
 }) => {
+  const targetUrl = bookmark.original_url || '';
+  const directCoverUrl = ProductionBookmarksService.getCoverUrl(bookmark);
   const [imageError, setImageError] = useState(false);
-  const [previewImage, setPreviewImage] = useState<string | null>(bookmark.thumbnail_url || null);
+  const [previewImage, setPreviewImage] = useState<string | null>(directCoverUrl);
   const cardRef = useRef<HTMLDivElement>(null);
 
-  const targetUrl = bookmark.original_url || '';
   const isPortrait = bookmark.platform === 'instagram' || bookmark.platform === 'tiktok';
-  const aspectClass = isPortrait ? 'aspect-[4/5] max-h-[340px]' : 'aspect-video max-h-[240px]';
+  const aspectClass = isPortrait ? 'aspect-[4/5]' : 'aspect-video';
 
   // Format relative timestamp
   const getRelativeTime = (isoString?: string) => {
@@ -52,13 +53,15 @@ export const DesktopBookmarkCard: React.FC<DesktopBookmarkCardProps> = ({
   // Resolve display title
   const displayTitle = bookmark.title || bookmark.shared_text || cleanHost || 'Saved Link';
 
-  // Resolve preview image dynamically without saving to DB
+  // Resolve preview image: prefer permanent R2/Storage cover or YouTube URL first
   useEffect(() => {
-    if (bookmark.thumbnail_url) {
-      setPreviewImage(bookmark.thumbnail_url);
+    setImageError(false);
+    if (directCoverUrl) {
+      setPreviewImage(directCoverUrl);
       return;
     }
 
+    setPreviewImage(null);
     let isMounted = true;
     ProductionBookmarksService.getLinkPreview(targetUrl)
       .then((data) => {
@@ -71,7 +74,7 @@ export const DesktopBookmarkCard: React.FC<DesktopBookmarkCardProps> = ({
     return () => {
       isMounted = false;
     };
-  }, [targetUrl, bookmark.thumbnail_url]);
+  }, [targetUrl, directCoverUrl]);
 
   const activeImageUrl = !imageError ? previewImage : null;
 
@@ -89,15 +92,19 @@ export const DesktopBookmarkCard: React.FC<DesktopBookmarkCardProps> = ({
       {/* Visual Media Preview Container */}
       <div className={`relative w-full ${aspectClass} rounded-lg bg-[var(--bg-secondary)] overflow-hidden flex items-center justify-center border border-[var(--border-subtle)]`}>
         {activeImageUrl ? (
-          <img
-            src={activeImageUrl}
-            alt={displayTitle}
-            loading="lazy"
-            decoding="async"
-            referrerPolicy="no-referrer"
-            onError={() => setImageError(true)}
-            className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.01]"
-          />
+          <>
+            <img
+              src={activeImageUrl}
+              alt={displayTitle}
+              loading="lazy"
+              decoding="async"
+              referrerPolicy="no-referrer"
+              crossOrigin="anonymous"
+              onError={() => setImageError(true)}
+              className="w-full h-full object-cover object-center transition-transform duration-200 group-hover:scale-[1.02]"
+            />
+            <div className="pointer-events-none absolute inset-x-0 top-0 h-14 bg-gradient-to-b from-black/40 via-black/10 to-transparent" />
+          </>
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center bg-[var(--bg-secondary)]">
             <PlatformBadge platform={bookmark.platform} />

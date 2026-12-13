@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { Copy, ExternalLink, Check, Sparkles, RefreshCw, Bookmark as BookmarkIcon } from 'lucide-react';
 import type { Bookmark } from '../types/index.js';
 import { truncateUrl } from '../utils/url-validator.js';
 import { BrowserApiService } from '../services/browser-api.service.js';
+import { ProductionBookmarksService } from '../services/production-bookmarks.service.js';
+import { PlatformBadge } from './PlatformBadge.js';
 
 interface ProductionRecentBookmarksProps {
   bookmarks: Bookmark[];
@@ -26,6 +28,48 @@ function formatRelativeTime(dateString: string): string {
   } catch {
     return 'Recently';
   }
+}
+
+function RecentBookmarkThumb({ bookmark }: { bookmark: Bookmark }) {
+  const directCover = ProductionBookmarksService.getCoverUrl(bookmark);
+  const [src, setSrc] = useState<string | null>(directCover);
+  const [errored, setErrored] = useState(false);
+
+  useEffect(() => {
+    setErrored(false);
+    if (directCover) {
+      setSrc(directCover);
+      return;
+    }
+    let mounted = true;
+    ProductionBookmarksService.getLinkPreview(bookmark.original_url)
+      .then((data) => {
+        if (mounted && data?.imageUrl) setSrc(data.imageUrl);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, [directCover, bookmark.original_url]);
+
+  return (
+    <div className="w-12 h-12 rounded-lg overflow-hidden shrink-0 border border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-center">
+      {src && !errored ? (
+        <img
+          src={src}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          referrerPolicy="no-referrer"
+          crossOrigin="anonymous"
+          onError={() => setErrored(true)}
+          className="w-full h-full object-cover object-center"
+        />
+      ) : (
+        <PlatformBadge platform={bookmark.platform} showLabel={false} />
+      )}
+    </div>
+  );
 }
 
 export const ProductionRecentBookmarks: React.FC<ProductionRecentBookmarksProps> = ({
@@ -111,9 +155,16 @@ export const ProductionRecentBookmarks: React.FC<ProductionRecentBookmarksProps>
           {bookmarks.map((bm) => (
             <div
               key={bm.id}
-              className="p-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:border-[var(--border-strong)] transition-colors group"
+              className="p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:border-[var(--border-strong)] transition-colors group"
             >
-              <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center justify-between gap-2.5">
+                <div
+                  className="cursor-pointer shrink-0"
+                  onClick={() => BrowserApiService.openTab(bm.original_url)}
+                >
+                  <RecentBookmarkThumb bookmark={bm} />
+                </div>
+
                 <div
                   className="flex-1 min-w-0 cursor-pointer"
                   onClick={() => BrowserApiService.openTab(bm.original_url)}

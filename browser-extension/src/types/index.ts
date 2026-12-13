@@ -24,6 +24,9 @@ export interface Bookmark {
   tags?: string[];
   content_type?: string | null;
   thumbnail_url?: string | null;
+  cover_storage_path?: string | null;
+  cover_source?: string | null;
+  cover_status?: string | null;
   ai_status?: 'pending' | 'processing' | 'completed' | 'failed' | 'insufficient_content';
   ai_confidence?: number | null;
   created_at: string;

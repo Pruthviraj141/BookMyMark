@@ -1,3 +1,4 @@
+import { browser } from 'wxt/browser';
 import { getSupabase } from './supabase-client.js';
 import { AuthService } from './auth.service.js';
 import { PendingQueueService } from './pending-queue.service.js';
@@ -328,12 +329,88 @@ export class ProductionBookmarksService {
   }
 
   /**
-   * In-memory session preview cache (never saved to database)
+   * Persistent + in-memory session preview cache
    */
+  private static readonly PREVIEW_CACHE_KEY = 'bookmymark_preview_cache_v1';
+  private static readonly MAX_CACHED_PREVIEWS = 200;
+  private static readonly TTL_WITH_IMAGE_MS = 24 * 60 * 60 * 1000;
+  private static readonly TTL_NO_IMAGE_MS = 2 * 60 * 60 * 1000;
+
   private static previewMemoryCache = new Map<string, Promise<{ platform: string; title: string | null; description: string | null; imageUrl: string | null } | null>>();
 
   /**
-   * Resolve link preview (Client-side YouTube instant resolution + Cloudflare Worker link-preview fallback)
+   * Resolves the fastest, permanent cover image URL from a bookmark record:
+   * 1. YouTube deterministic thumbnail (0 network calls)
+   * 2. Persisted cover in Supabase Storage served via Worker edge CDN (/api/covers/...)
+   * 3. Legacy thumbnail_url if present
+   */
+  static getCoverUrl(bookmark: Partial<Bookmark> | null | undefined): string | null {
+    if (!bookmark) return null;
+    const targetUrl = bookmark.original_url || '';
+
+    const ytId = targetUrl ? this.extractYouTubeVideoId(targetUrl) : null;
+    if (ytId) {
+      return `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`;
+    }
+
+    if (bookmark.cover_storage_path) {
+      const cleanPath = bookmark.cover_storage_path.replace(/^\/+/, '');
+      return `${CONFIG.API_BASE_URL}/api/covers/${cleanPath}`;
+    }
+
+    if (bookmark.thumbnail_url) {
+      return bookmark.thumbnail_url;
+    }
+
+    return null;
+  }
+
+  private static async readPersistedPreview(url: string): Promise<{ platform: string; title: string | null; description: string | null; imageUrl: string | null } | null> {
+    try {
+      const stored = await browser.storage.local.get(this.PREVIEW_CACHE_KEY);
+      const map = (stored?.[this.PREVIEW_CACHE_KEY] || {}) as Record<string, { data: any; expiresAt: number }>;
+      const entry = map[url];
+      if (entry && entry.expiresAt > Date.now() && entry.data) {
+        return entry.data;
+      }
+    } catch {}
+    return null;
+  }
+
+  private static async writePersistedPreview(
+    url: string,
+    data: { platform: string; title: string | null; description: string | null; imageUrl: string | null }
+  ): Promise<void> {
+    try {
+      const stored = await browser.storage.local.get(this.PREVIEW_CACHE_KEY);
+      const map = { ...((stored?.[this.PREVIEW_CACHE_KEY] || {}) as Record<string, { data: any; expiresAt: number }>) };
+      const now = Date.now();
+
+      for (const key of Object.keys(map)) {
+        if (!map[key] || map[key].expiresAt <= now) {
+          delete map[key];
+        }
+      }
+
+      map[url] = {
+        data,
+        expiresAt: now + (data.imageUrl ? this.TTL_WITH_IMAGE_MS : this.TTL_NO_IMAGE_MS)
+      };
+
+      const keys = Object.keys(map);
+      if (keys.length > this.MAX_CACHED_PREVIEWS) {
+        const overflow = keys.length - this.MAX_CACHED_PREVIEWS;
+        for (let i = 0; i < overflow; i++) {
+          delete map[keys[i]];
+        }
+      }
+
+      await browser.storage.local.set({ [this.PREVIEW_CACHE_KEY]: map });
+    } catch {}
+  }
+
+  /**
+   * Resolve link preview (Client-side YouTube + browser.storage.local persistent cache + Cloudflare Worker fallback)
    */
   static async getLinkPreview(url: string | null | undefined): Promise<{ platform: string; title: string | null; description: string | null; imageUrl: string | null } | null> {
     if (!url) return null;
@@ -353,7 +430,13 @@ export class ProductionBookmarksService {
         };
       }
 
-      // 2. Fetch display preview from worker
+      // 2. Persistent extension storage cache check (prevents re-fetching every popup/tab open)
+      const persisted = await this.readPersistedPreview(url);
+      if (persisted) {
+        return persisted;
+      }
+
+      // 3. Fetch display preview from worker
       try {
         const res = await fetch(`${CONFIG.API_BASE_URL}/api/link-preview?url=${encodeURIComponent(url)}`, {
           headers: { Accept: 'application/json' },
@@ -363,12 +446,14 @@ export class ProductionBookmarksService {
         if (!res.ok) return null;
         const json = await res.json();
         if (json?.success && json.data) {
-          return {
+          const preview = {
             platform: json.data.platform || 'website',
             title: json.data.title || null,
             description: json.data.description || null,
             imageUrl: json.data.imageUrl || null
           };
+          await this.writePersistedPreview(url, preview);
+          return preview;
         }
       } catch {
         // Fallback gracefully on timeout / network error

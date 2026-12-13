@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { PlatformBadge } from './PlatformBadge.js';
 import { api } from '../services/api.js';
+import { PreviewService } from '../services/preview.service.js';
 import { NativeSessionBridge } from '../services/nativeBridge.js';
 import { formatRelativeTime } from '../utils/date.js';
 import { cleanCaption } from '../utils/text.js';
@@ -65,7 +66,10 @@ export const BookmarkDetailModal: React.FC<BookmarkDetailModalProps> = ({
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [previewImage, setPreviewImage] = useState<string | null>(bookmark.thumbnail_url || null);
+  const [previewImage, setPreviewImage] = useState<string | null>(
+    PreviewService.getBookmarkCoverUrl(bookmark)
+  );
+  const [imageError, setImageError] = useState(false);
 
   React.useEffect(() => {
     setTitle(bookmark.title && !isUrl(bookmark.title) ? bookmark.title : '');
@@ -74,11 +78,14 @@ export const BookmarkDetailModal: React.FC<BookmarkDetailModalProps> = ({
     setTagsInput(bookmark.tags.join(', '));
     setIsEditing(false);
     setError(null);
+    setImageError(false);
 
-    if (bookmark.thumbnail_url) {
-      setPreviewImage(bookmark.thumbnail_url);
+    const directCover = PreviewService.getBookmarkCoverUrl(bookmark);
+    if (directCover) {
+      setPreviewImage(directCover);
       return;
     }
+    setPreviewImage(null);
     if (targetUrl) {
       api.bookmarks.getLinkPreview(targetUrl).then((p) => {
         if (p?.imageUrl) setPreviewImage(p.imageUrl);
@@ -238,11 +245,11 @@ export const BookmarkDetailModal: React.FC<BookmarkDetailModalProps> = ({
             )}
 
             {/* Prominent Cover Image Preview */}
-            {previewImage && (
+            {previewImage && !imageError && (
               <div
                 onClick={handleOpenOriginal}
                 className={`relative w-full ${
-                  isPortrait ? 'aspect-[4/3] max-h-56' : 'aspect-video max-h-48'
+                  isPortrait ? 'aspect-[4/5] max-h-72' : 'aspect-video max-h-52'
                 } rounded-xl overflow-hidden bg-muted border border-border/70 cursor-pointer group`}
               >
                 <img
@@ -250,7 +257,8 @@ export const BookmarkDetailModal: React.FC<BookmarkDetailModalProps> = ({
                   alt={displayTitle}
                   referrerPolicy="no-referrer"
                   crossOrigin="anonymous"
-                  className="w-full h-full object-cover group-hover:scale-101 transition-transform duration-200"
+                  onError={() => setImageError(true)}
+                  className="w-full h-full object-cover object-center group-hover:scale-101 transition-transform duration-200"
                 />
                 <div className="absolute inset-0 bg-black/25 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
                   <span className="px-3 py-1 rounded bg-black/80 text-white text-xs font-medium flex items-center gap-1.5">
