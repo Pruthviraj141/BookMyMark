@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { GroqProvider, aiClassificationSchema } from '../src/providers/groq.provider.js';
+import { GroqClassifierService } from '../src/services/groq-classifier.service.js';
 import { env } from '../src/config/env.js';
 
 describe('Groq AI Provider & Schema Validation', () => {
@@ -31,6 +32,78 @@ describe('Groq AI Provider & Schema Validation', () => {
     expect(result.insufficient_content).toBe(true);
     expect(result.confidence).toBe(0);
     expect(result.tags).toEqual([]);
+  });
+
+  it('collects unique Groq fallback keys and rotates on HTTP 429', async () => {
+    const keys = GroqClassifierService.collectApiKeys({
+      GROQ_API_KEY: 'key-1',
+      GROQ_API_KEY_FALLBACK_1: 'key-2',
+      GROQ_API_KEY_FALLBACK_2: 'key-1',
+      GROQ_API_KEYS: 'key-2,key-3'
+    });
+    expect(keys).toEqual(['key-1', 'key-2', 'key-3']);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('rate limited', { status: 429 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: JSON.stringify({
+                    category: 'Programming',
+                    topic: 'TypeScript',
+                    tags: ['TypeScript', 'Workers', 'Edge'],
+                    content_type: 'article',
+                    summary: 'Fallback key rotation succeeded cleanly.',
+                    confidence: 0.92,
+                    insufficient_content: false
+                  })
+                }
+              }
+            ]
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      );
+
+    const out = await GroqClassifierService.classify(
+      { title: 'Unique Fallback Rotation Test Title', platform: 'website' },
+      keys,
+      'openai/gpt-oss-20b'
+    );
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(out.category).toBe('Programming');
+    fetchSpy.mockRestore();
+  });
+
+  it('recovers from Groq HTTP 400 JSON validation error by retrying without json_object mode', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('{"error":{"message":"Failed to validate JSON"}}', { status: 400 }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            choices: [
+              {
+                message: {
+                  content: '```json\n{"category":"Technology","topic":"AI","tags":["AI"],"content_type":"reel","summary":"Recovered from strict JSON error.","confidence":0.85,"insufficient_content":false}\n```'
+                }
+              }
+            ]
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      );
+
+    const out = await GroqClassifierService.classify(
+      { title: 'Unique JSON Validation Recovery Test Title', platform: 'instagram' },
+      ['key-json-test'],
+      'openai/gpt-oss-20b'
+    );
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(out.category).toBe('Technology');
+    fetchSpy.mockRestore();
   });
 
   // Real Groq test if API key is configured

@@ -15,6 +15,10 @@ export interface Env {
   SUPABASE_SECRET_KEY?: string;
   SUPABASE_JWKS_URL: string;
   GROQ_API_KEY: string;
+  GROQ_API_KEY_FALLBACK_1?: string;
+  GROQ_API_KEY_FALLBACK_2?: string;
+  GROQ_API_KEY_FALLBACK_3?: string;
+  GROQ_API_KEYS?: string;
   GROQ_MODEL: string;
   CORS_ORIGINS?: string;
 }
@@ -418,7 +422,7 @@ async function enrichBookmark(
       }
     }
 
-    // 3. Classify with low-token text-only Groq model
+    // 3. Classify with low-token text-only Groq model (with automatic fallback key rotation)
     const aiResult = await GroqClassifierService.classify(
       {
         title: metadata.title,
@@ -428,7 +432,7 @@ async function enrichBookmark(
         authorName: metadata.author_name,
         platform: metadata.platform
       },
-      env.GROQ_API_KEY,
+      GroqClassifierService.collectApiKeys(env),
       env.GROQ_MODEL
     );
 

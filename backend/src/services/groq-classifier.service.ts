@@ -37,17 +37,69 @@ export interface ClassificationContext {
   platform?: string | null;
 }
 
+export interface GroqKeyEnv {
+  GROQ_API_KEY?: string | null;
+  GROQ_API_KEY_FALLBACK_1?: string | null;
+  GROQ_API_KEY_FALLBACK_2?: string | null;
+  GROQ_API_KEY_FALLBACK_3?: string | null;
+  GROQ_API_KEYS?: string | null;
+}
+
+function extractJsonObject(raw: string): any {
+  const cleaned = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    const start = cleaned.indexOf('{');
+    const end = cleaned.lastIndexOf('}');
+    if (start >= 0 && end > start) {
+      return JSON.parse(cleaned.slice(start, end + 1));
+    }
+    throw new Error('Could not parse JSON object from Groq output');
+  }
+}
+
 export class GroqClassifierService {
   // In-memory fingerprint cache to prevent duplicate AI calls for identical text
   private static cache = new Map<string, AiClassificationOutput>();
 
   /**
-   * Fast, low-token text-only classifier for SAVR bookmarks.
-   * Limits output to ~150 tokens. Uses structured JSON.
+   * Collects unique, non-empty Groq API keys from primary, numbered fallbacks, and CSV list.
+   */
+  static collectApiKeys(env: GroqKeyEnv): string[] {
+    const candidates: string[] = [];
+    if (env.GROQ_API_KEY) candidates.push(env.GROQ_API_KEY);
+    if (env.GROQ_API_KEY_FALLBACK_1) candidates.push(env.GROQ_API_KEY_FALLBACK_1);
+    if (env.GROQ_API_KEY_FALLBACK_2) candidates.push(env.GROQ_API_KEY_FALLBACK_2);
+    if (env.GROQ_API_KEY_FALLBACK_3) candidates.push(env.GROQ_API_KEY_FALLBACK_3);
+    if (env.GROQ_API_KEYS) {
+      for (const k of env.GROQ_API_KEYS.split(',')) {
+        candidates.push(k);
+      }
+    }
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const c of candidates) {
+      const trimmed = (c || '').trim();
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        out.push(trimmed);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Fast, low-token text-only classifier for BookMyMark bookmarks with automatic
+   * fallback key rotation and JSON-validation recovery.
    */
   static async classify(
     context: ClassificationContext,
-    groqApiKey: string,
+    groqApiKeyOrKeys: string | string[],
     groqModel: string = 'openai/gpt-oss-20b'
   ): Promise<AiClassificationOutput> {
     const textPieces = [
@@ -61,10 +113,8 @@ export class GroqClassifierService {
       .map((t) => t.trim());
 
     const combinedText = textPieces.join('\n\n');
-    // Strip URLs and tracking noise
     const nonUrlText = combinedText.replace(/https?:\/\/[^\s]+/gi, '').trim();
 
-    // If literally no text could be gathered, return a sensible default without marking failure
     if (!nonUrlText || nonUrlText.length < 3) {
       const defaultTag = context.platform
         ? context.platform.charAt(0).toUpperCase() + context.platform.slice(1)
@@ -80,14 +130,17 @@ export class GroqClassifierService {
       };
     }
 
-    // Check in-memory fingerprint cache
     const fingerprint = `${context.platform || ''}:${nonUrlText.slice(0, 300)}`;
     const cached = this.cache.get(fingerprint);
     if (cached) {
       return cached;
     }
 
-    if (!groqApiKey) {
+    const apiKeys = Array.isArray(groqApiKeyOrKeys)
+      ? groqApiKeyOrKeys.map((k) => k.trim()).filter(Boolean)
+      : (groqApiKeyOrKeys || '').split(',').map((k) => k.trim()).filter(Boolean);
+
+    if (apiKeys.length === 0) {
       return {
         category: 'Other',
         topic: 'Uncategorized',
@@ -100,7 +153,7 @@ export class GroqClassifierService {
     }
 
     const systemPrompt = `You are a fast, expert JSON classifier for personal bookmarks in BookMyMark. Think concisely.
-Analyze the content evidence (including title, creator, captions, hashtags, descriptions, and keywords) and return a valid JSON object matching this exact schema:
+Analyze the content evidence (including title, creator, captions, hashtags, descriptions, and keywords) and return ONLY a valid JSON object matching this exact schema:
 {
   "category": "Knowledge | Programming | Technology | Funny | Fitness | Entertainment | Lifestyle | Travel | Motivation | News | Inspiration | Education | Other",
   "topic": "string (specific subject/topic e.g. Boxing, React 19, Quantum Physics, Roman History)",
@@ -119,77 +172,101 @@ CRITICAL RULES:
 6. Output pure JSON object only. No markdown formatting.`;
 
     const userPrompt = `Content evidence:\n${nonUrlText.slice(0, 1200)}`;
+    let lastError: Error | null = null;
 
-    try {
-      const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${groqApiKey}`,
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-        },
-        body: JSON.stringify({
-          model: groqModel,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt }
-          ],
-          response_format: { type: 'json_object' },
-          temperature: 0.1,
-          max_tokens: 800
-        }),
-        signal: AbortSignal.timeout(10000)
-      });
+    for (let i = 0; i < apiKeys.length; i++) {
+      const key = apiKeys[i];
+      for (const useJsonMode of [true, false]) {
+        try {
+          const payload: Record<string, any> = {
+            model: groqModel,
+            messages: [
+              { role: 'system', content: systemPrompt },
+              { role: 'user', content: userPrompt }
+            ],
+            temperature: 0.1,
+            max_tokens: 600
+          };
+          if (useJsonMode) {
+            payload.response_format = { type: 'json_object' };
+          }
 
-      if (!response.ok) {
-        const errorText = await response.text().catch(() => '');
-        throw new Error(`Groq HTTP ${response.status}: ${errorText.slice(0, 100)}`);
+          const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${key}`,
+              'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+            },
+            body: JSON.stringify(payload),
+            signal: AbortSignal.timeout(10000)
+          });
+
+          if (!response.ok) {
+            const errorText = await response.text().catch(() => '');
+            const msg = `Groq HTTP ${response.status}: ${errorText.slice(0, 120)}`;
+            lastError = new Error(msg);
+
+            // Retry same key once without strict json_object mode if Groq rejected JSON validation
+            if (useJsonMode && response.status === 400 && /json/i.test(errorText)) {
+              continue;
+            }
+            // Rotate to next key on rate limit, auth, server error, or unrecovered error
+            break;
+          }
+
+          const json: any = await response.json();
+          const content = json.choices?.[0]?.message?.content;
+          if (!content) {
+            lastError = new Error('Empty response from Groq');
+            if (useJsonMode) continue;
+            break;
+          }
+
+          const parsed = extractJsonObject(content);
+          const validated = aiClassificationSchema.parse(parsed);
+
+          const normalizedCat =
+            VALID_CATEGORIES.find(
+              (c) => c.toLowerCase() === (validated.category || '').trim().toLowerCase()
+            ) || 'Other';
+
+          const cleanTags = Array.from(
+            new Set(
+              validated.tags
+                .map((t) => t.trim().replace(/^#/, ''))
+                .filter((t) => t.length > 0 && t.length < 30)
+            )
+          ).slice(0, 5);
+
+          const result: AiClassificationOutput = {
+            category: normalizedCat,
+            topic: validated.topic || null,
+            tags: cleanTags,
+            content_type: validated.content_type || 'general',
+            summary: validated.summary || '',
+            confidence: Math.min(1, Math.max(0, validated.confidence)),
+            insufficient_content: validated.insufficient_content || false
+          };
+
+          if (this.cache.size > 100) {
+            const firstKey = this.cache.keys().next().value;
+            if (firstKey) this.cache.delete(firstKey);
+          }
+          this.cache.set(fingerprint, result);
+
+          return result;
+        } catch (err: any) {
+          lastError = err instanceof Error ? err : new Error(String(err));
+          if (useJsonMode && /JSON/i.test(lastError.message)) {
+            continue;
+          }
+          break;
+        }
       }
-
-      const json: any = await response.json();
-      const content = json.choices?.[0]?.message?.content;
-      if (!content) {
-        throw new Error('Empty response from Groq');
-      }
-
-      const parsed = JSON.parse(content);
-      const validated = aiClassificationSchema.parse(parsed);
-
-      const normalizedCat =
-        VALID_CATEGORIES.find(
-          (c) => c.toLowerCase() === (validated.category || '').trim().toLowerCase()
-        ) || 'Other';
-
-      const cleanTags = Array.from(
-        new Set(
-          validated.tags
-            .map((t) => t.trim().replace(/^#/, ''))
-            .filter((t) => t.length > 0 && t.length < 30)
-        )
-      ).slice(0, 5);
-
-      const result: AiClassificationOutput = {
-        category: normalizedCat,
-        topic: validated.topic || null,
-        tags: cleanTags,
-        content_type: validated.content_type || 'general',
-        summary: validated.summary || '',
-        confidence: Math.min(1, Math.max(0, validated.confidence)),
-        insufficient_content: validated.insufficient_content || false
-      };
-
-      // Store in memory cache (limit cache size to 100 entries)
-      if (this.cache.size > 100) {
-        const firstKey = this.cache.keys().next().value;
-        if (firstKey) this.cache.delete(firstKey);
-      }
-      this.cache.set(fingerprint, result);
-
-      return result;
-    } catch (err: any) {
-      console.error('Groq classification failed:', err?.message || err);
-      // Re-throw so worker marks ai_status: 'failed' for safe retry rather than false insufficient_content
-      throw err;
     }
+
+    console.error('Groq classification failed across all keys:', lastError?.message || lastError);
+    throw lastError || new Error('All Groq API keys failed');
   }
 }
