@@ -56,10 +56,13 @@ jobs:
         env:
           KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            mkdir -p ~/.android
-            echo "$KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "ERROR: ANDROID_DEBUG_KEYSTORE_BASE64 secret is missing!"
+            exit 1
           fi
+          echo "$KEYSTORE_B64" | base64 -d > frontend/android/ci-debug.keystore
+          ls -lh frontend/android/ci-debug.keystore
+          keytool -list -v -keystore frontend/android/ci-debug.keystore -storepass android -alias androiddebugkey | grep -E "Owner:|SHA256:"
 
       - name: Build Android Debug APK
         working-directory: frontend/android
@@ -67,9 +70,20 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Prepare APK artifact
+      - name: Verify APK signature matches v1.0.0 release
         run: |
           cp frontend/android/app/build/outputs/apk/debug/app-debug.apk BookMyMark-debug.apk
+          rm -f frontend/android/ci-debug.keystore
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          echo "Using apksigner: $APKSIGNER"
+          CERT_OUT=$("$APKSIGNER" verify --print-certs BookMyMark-debug.apk)
+          echo "$CERT_OUT"
+          EXPECTED="347a49160510959cb74ffe1fb0d82b89f6096e3e6a9c556d4e517536242fa9e9"
+          if ! echo "$CERT_OUT" | grep -qi "$EXPECTED"; then
+            echo "ERROR: APK SHA-256 does NOT match v1.0.0 keystore ($EXPECTED)!"
+            exit 1
+          fi
+          echo "✓ Signature verified — zero package conflict with v1.0.0!"
 
       - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
@@ -97,7 +111,7 @@ jobs:
       - name: Create or Update GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.0.1-build-{0}', github.run_number) }}
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v1.1.0-build-{0}', github.run_number) }}
           name: ${{ startsWith(github.ref, 'refs/tags/v') && format('BookMyMark {0}', github.ref_name) || format('BookMyMark Build {0}', github.run_number) }}
           generate_release_notes: true
           files: release-assets/*

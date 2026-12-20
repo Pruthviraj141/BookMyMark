@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { MasonryFeed } from '../components/MasonryFeed.js';
 import { api } from '../services/api.js';
+import { PreviewService } from '../services/preview.service.js';
 import { LocalDbService } from '../services/local-db.service.js';
 import { useAuth } from '../context/AuthContext.js';
 import { useToast } from '../components/ui/Toast.js';
@@ -215,12 +216,12 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({
         .filter(([_, count]) => count > 0)
         .map(([category, count]) => {
           const match = cached.find(
-            (b) => b.category?.toLowerCase() === category.toLowerCase() && b.thumbnail_url
+            (b) => b.category?.toLowerCase() === category.toLowerCase() && PreviewService.getBookmarkCoverUrl(b)
           );
           return {
             category,
             count,
-            previewImageUrl: match?.thumbnail_url || null
+            previewImageUrl: match ? PreviewService.getBookmarkCoverUrl(match) : null
           };
         });
     } catch {
@@ -247,12 +248,12 @@ export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({
 
       const cards: CategoryCardData[] = validCounts.map((cat) => {
         const match = allItems.find(
-          (b) => b.category?.toLowerCase() === cat.category.toLowerCase() && b.thumbnail_url
+          (b) => b.category?.toLowerCase() === cat.category.toLowerCase() && PreviewService.getBookmarkCoverUrl(b)
         );
         return {
           category: cat.category,
           count: cat.count,
-          previewImageUrl: match?.thumbnail_url || null
+          previewImageUrl: match ? PreviewService.getBookmarkCoverUrl(match) : null
         };
       });
 

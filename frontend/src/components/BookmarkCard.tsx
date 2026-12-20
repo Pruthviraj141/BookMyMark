@@ -269,6 +269,8 @@ export const BookmarkCard = React.memo(BookmarkCardInner, (prev, next) => {
     prev.bookmark.title === next.bookmark.title &&
     prev.bookmark.summary === next.bookmark.summary &&
     prev.bookmark.description === next.bookmark.description &&
+    prev.bookmark.category === next.bookmark.category &&
+    prev.bookmark.cover_storage_path === next.bookmark.cover_storage_path &&
     prev.bookmark.thumbnail_url === next.bookmark.thumbnail_url
   );
 });
