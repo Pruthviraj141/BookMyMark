@@ -139,7 +139,13 @@ class ShareReceiverActivity : AppCompatActivity() {
         val token = prefs.getString(NativeBridgePlugin.KEY_AUTH_TOKEN, null)
         val supabaseUrl = prefs.getString(NativeBridgePlugin.KEY_SUPABASE_URL, null) ?: "https://ycaenlslaoiqnyopmytx.supabase.co"
         val supabaseKey = prefs.getString(NativeBridgePlugin.KEY_SUPABASE_ANON_KEY, null) ?: "sb_publishable_MDcmJ8a_EDsUpca-e-wcNA_sCOLllzt"
-        val workerUrl = prefs.getString(NativeBridgePlugin.KEY_API_BASE_URL, null) ?: "https://savr-api.markyourday.workers.dev"
+        val defaultWorkerUrl = "https://savr-api.pruthvi141.workers.dev"
+        val configuredWorker = prefs.getString(NativeBridgePlugin.KEY_API_BASE_URL, null)?.trim()?.trimEnd('/')
+        val workerUrl = if (configuredWorker.isNullOrBlank() || configuredWorker == "https://savr-api.markyourday.workers.dev") {
+            defaultWorkerUrl
+        } else {
+            configuredWorker
+        }
 
         if (!enqueuePendingShare(url, sharedText)) {
             Toast.makeText(applicationContext, "Couldn't save this link. Try sharing it again.", Toast.LENGTH_SHORT).show()

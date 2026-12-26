@@ -29,7 +29,7 @@ export class ExtractorService {
       if (parsedUrl.username || parsedUrl.password || parsedUrl.hostname.startsWith('[')) return null;
       const response = await fetch(url, {
         redirect: 'manual',
-        headers: { Accept: 'text/html' },
+        headers: { Accept: 'text/html', 'User-Agent': 'BookMyMark/1.1' },
         signal
       });
       if ([301, 302, 303, 307, 308].includes(response.status)) {

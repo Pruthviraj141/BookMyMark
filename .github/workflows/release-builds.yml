@@ -46,7 +46,7 @@ jobs:
         env:
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL || 'https://ycaenlslaoiqnyopmytx.supabase.co' }}
           VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY || 'sb_publishable_MDcmJ8a_EDsUpca-e-wcNA_sCOLllzt' }}
-          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://savr-api.markyourday.workers.dev' }}
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://savr-api.pruthvi141.workers.dev' }}
         run: |
           npm ci
           npm run build
