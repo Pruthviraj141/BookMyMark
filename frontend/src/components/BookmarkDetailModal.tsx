@@ -83,9 +83,17 @@ const BookmarkDetails: React.FC<BookmarkDetailsProps> = ({
     };
   }, []);
 
+  React.useEffect(() => {
+    if (isDeleteDialogOpen) return;
+    const dismiss = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', dismiss);
+    return () => document.removeEventListener('keydown', dismiss);
+  }, [isDeleteDialogOpen, onClose]);
+
   const handleSheetKeys = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (isDeleteDialogOpen) return;
-    if (event.key === 'Escape') onClose();
     if (event.key !== 'Tab') return;
     const fields = Array.from(sheetRef.current?.querySelectorAll<HTMLElement>(
       'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), a[href]'
@@ -160,6 +168,7 @@ const BookmarkDetails: React.FC<BookmarkDetailsProps> = ({
   };
 
   const handleReprocessAI = async () => {
+    if (reprocessing) return;
     setReprocessing(true);
     setError(null);
     try {
@@ -261,7 +270,7 @@ const BookmarkDetails: React.FC<BookmarkDetailsProps> = ({
           {/* Scrollable Content Body */}
           <div className="overflow-y-auto px-4 py-3.5 space-y-4 flex-grow">
             {error && (
-              <div className="p-3 rounded-lg bg-destructive/10 border border-destructive/30 text-xs text-destructive">
+              <div role="alert" className="p-3 rounded-lg bg-destructive/10 border border-destructive/30 text-xs text-destructive">
                 {error}
               </div>
             )}
@@ -453,8 +462,8 @@ const BookmarkDetails: React.FC<BookmarkDetailsProps> = ({
                   <button
                     type="button"
                     onClick={handleReprocessAI}
-                    disabled={reprocessing}
-                    className="min-w-11 min-h-11 grid place-items-center rounded-lg bg-card hover:bg-muted text-muted-foreground hover:text-foreground border border-border transition-colors cursor-pointer motion-safe:active:scale-95 disabled:opacity-50"
+                    aria-disabled={reprocessing}
+                    className="min-w-11 min-h-11 grid place-items-center rounded-lg bg-card hover:bg-muted text-muted-foreground hover:text-foreground border border-border transition-colors cursor-pointer motion-safe:active:scale-95 aria-disabled:opacity-50"
                     aria-label="Refresh preview"
                   >
                     <RotateCw className={`w-4 h-4 ${reprocessing ? 'animate-spin motion-reduce:animate-none text-foreground' : ''}`} />
