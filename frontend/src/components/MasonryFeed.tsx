@@ -15,20 +15,6 @@ const MasonryFeedInner: React.FC<MasonryFeedProps> = ({
   onToggleFavorite,
   loading = false
 }) => {
-  if (loading && bookmarks.length === 0) {
-    return (
-      <div className="grid grid-cols-2 gap-3.5 px-3.5 sm:px-4 py-2">
-        {[1, 2, 3, 4, 5, 6].map((n) => (
-          <div key={n} className="flex flex-col space-y-2 animate-pulse mb-4">
-            <div className="w-full aspect-[4/5] bg-muted/60 rounded-[12px]" />
-            <div className="h-4 bg-muted/80 rounded w-4/5 mt-1" />
-            <div className="h-3 bg-muted/50 rounded w-1/2" />
-          </div>
-        ))}
-      </div>
-    );
-  }
-
   // Pre-split columns without re-filtering repeatedly on re-render
   const { col1, col2 } = useMemo(() => {
     const c1: Bookmark[] = [];
@@ -39,6 +25,20 @@ const MasonryFeedInner: React.FC<MasonryFeedProps> = ({
     }
     return { col1: c1, col2: c2 };
   }, [bookmarks]);
+
+  if (loading && bookmarks.length === 0) {
+    return (
+      <div role="status" aria-label="Loading bookmarks" className="grid grid-cols-2 gap-3.5 px-3.5 sm:px-4 py-2">
+        {[1, 2, 3, 4, 5, 6].map((n) => (
+          <div key={n} className="flex flex-col space-y-2 animate-pulse mb-4">
+            <div className="w-full aspect-[4/5] bg-muted/60 rounded-[12px]" />
+            <div className="h-4 bg-muted/80 rounded w-4/5 mt-1" />
+            <div className="h-3 bg-muted/50 rounded w-1/2" />
+          </div>
+        ))}
+      </div>
+    );
+  }
 
   return (
     <div className="grid grid-cols-2 gap-3.5 px-3.5 sm:px-4 overscroll-contain">

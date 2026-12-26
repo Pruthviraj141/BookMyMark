@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Search as SearchIcon, X, Tag as TagIcon, Loader2, ArrowLeft, Plus } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Search as SearchIcon, X, Tag as TagIcon, Loader2, ArrowLeft, AlertCircle } from 'lucide-react';
 import { MasonryFeed } from '../components/MasonryFeed.js';
 import { api } from '../services/api.js';
 import { useToast } from '../components/ui/Toast.js';
@@ -9,33 +9,33 @@ import type { Bookmark, TagCount, Platform } from '../types/index.js';
 interface SearchScreenProps {
   onSelectBookmark: (bookmark: Bookmark) => void;
   onBackToHome?: () => void;
-  onOpenAddModal?: () => void;
 }
 
-const PLATFORMS: { id: string; label: string; platform?: Platform }[] = [
+type PlatformFilter = Platform | 'all';
+
+const PLATFORMS: { id: PlatformFilter; label: string }[] = [
   { id: 'all', label: 'All' },
-  { id: 'instagram', label: 'Instagram', platform: 'instagram' },
-  { id: 'x', label: 'X', platform: 'x' },
-  { id: 'youtube', label: 'YouTube', platform: 'youtube' },
-  { id: 'reddit', label: 'Reddit', platform: 'reddit' },
-  { id: 'tiktok', label: 'TikTok', platform: 'tiktok' },
-  { id: 'website', label: 'Web', platform: 'website' }
+  { id: 'instagram', label: 'Instagram' },
+  { id: 'x', label: 'X' },
+  { id: 'youtube', label: 'YouTube' },
+  { id: 'reddit', label: 'Reddit' },
+  { id: 'tiktok', label: 'TikTok' },
+  { id: 'website', label: 'Web' }
 ];
 
-export const SearchScreen: React.FC<SearchScreenProps> = ({
-  onSelectBookmark,
-  onBackToHome,
-  onOpenAddModal
-}) => {
+export const SearchScreen: React.FC<SearchScreenProps> = ({ onSelectBookmark, onBackToHome }) => {
   const { toast } = useToast();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const filtersRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
+  const term = query.trim();
   const [results, setResults] = useState<Bookmark[]>([]);
   const [tags, setTags] = useState<TagCount[]>([]);
-  const [selectedPlatform, setSelectedPlatform] = useState<string>('all');
-  const [loading, setLoading] = useState(false);
-  const [searched, setSearched] = useState(false);
+  const [tagsFailed, setTagsFailed] = useState(false);
+  const [selectedPlatform, setSelectedPlatform] = useState<PlatformFilter>('all');
+  const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [retry, setRetry] = useState(0);
 
-  // Synchronize with global bookmark mutations
   useEffect(() => {
     const unsubDeleted = bookmarkEvents.on('deleted', (deletedId) => {
       setResults((prev) => prev.filter((b) => b.id !== deletedId));
@@ -54,36 +54,61 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
   }, []);
 
   useEffect(() => {
-    api.bookmarks.getTags().then(setTags).catch(() => {});
+    let active = true;
+    api.bookmarks.getTags().then((items) => {
+      if (active) setTags([...items].sort((a, b) => b.count - a.count).slice(0, 15));
+    }).catch(() => {
+      if (active) setTagsFailed(true);
+    });
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {
-    const trimmed = query.trim();
-    if (!trimmed) {
-      setResults([]);
-      setSearched(false);
-      return;
-    }
+    if (!term) return;
 
+    // The search API does not accept an AbortSignal. Ignore late responses after edits.
+    let active = true;
     const handler = setTimeout(async () => {
-      setLoading(true);
       try {
-        const res = await api.bookmarks.search(trimmed);
-        let items = res.items;
-        if (selectedPlatform !== 'all') {
-          items = items.filter((b) => b.platform === selectedPlatform);
-        }
+        const { items } = await api.bookmarks.search(term);
+        if (!active) return;
         setResults(items);
-        setSearched(true);
-      } catch (err) {
-        console.error('Search error:', err);
-      } finally {
-        setLoading(false);
+        setStatus('ready');
+      } catch {
+        if (active) setStatus('error');
       }
     }, 220);
 
-    return () => clearTimeout(handler);
-  }, [query, selectedPlatform]);
+    return () => {
+      active = false;
+      clearTimeout(handler);
+    };
+  }, [term, retry]);
+
+  const visibleResults = useMemo(
+    () => selectedPlatform === 'all' ? results : results.filter((item) => item.platform === selectedPlatform),
+    [results, selectedPlatform]
+  );
+
+  function changeQuery(value: string) {
+    const nextTerm = value.trim();
+    if (nextTerm !== term) {
+      setStatus('loading');
+      setResults([]);
+    }
+    if (!nextTerm) setSelectedPlatform('all');
+    setQuery(value);
+  }
+
+  function clearSearch() {
+    changeQuery('');
+    inputRef.current?.focus();
+  }
+
+  function showAllPlatforms() {
+    setSelectedPlatform('all');
+    filtersRef.current?.scrollTo({ left: 0 });
+  }
 
   const handleToggleFavorite = async (bookmark: Bookmark) => {
     const newFav = !bookmark.is_favorite;
@@ -101,121 +126,165 @@ export const SearchScreen: React.FC<SearchScreenProps> = ({
       setResults((prev) =>
         prev.map((b) => (b.id === bookmark.id ? { ...b, is_favorite: !newFav } : b))
       );
+      toast({ title: 'Couldn’t update Favorites', variant: 'error' });
     }
   };
 
   return (
-    <div className="flex flex-col min-h-screen pb-20 bg-background transition-colors">
-      {/* Search Header */}
-      <div className="sticky top-0 z-30 bg-background/95 backdrop-blur-xl p-3.5 border-b border-border pt-[max(0.75rem,env(safe-area-inset-top))]">
-        <div className="flex items-center gap-2 mb-2.5">
+    <div className="flex flex-col min-h-full pb-[calc(5rem+env(safe-area-inset-bottom))] bg-background transition-colors">
+      <header className="sticky top-0 z-30 bg-background/95 backdrop-blur-xl px-4 pb-3 border-b border-border pt-[max(0.75rem,env(safe-area-inset-top))]">
+        <div className="flex min-h-12 items-center gap-2 mb-2">
           {onBackToHome && (
             <button
               type="button"
               onClick={onBackToHome}
-              className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted active:scale-95 transition-all cursor-pointer"
-              title="Back to library"
+              className="-ml-2 size-12 grid place-items-center rounded-xl text-muted-foreground hover:text-foreground hover:bg-muted active:scale-95 transition-all cursor-pointer"
+              aria-label="Back to library"
             >
-              <ArrowLeft className="w-5 h-5" />
+              <ArrowLeft className="size-5" aria-hidden="true" />
             </button>
           )}
-          <span className="text-sm font-medium text-foreground tracking-tight">Search Library</span>
-
-          {onOpenAddModal && (
-            <button
-              type="button"
-              onClick={onOpenAddModal}
-              className="ml-auto flex items-center gap-1 px-2.5 py-1 rounded-md bg-card hover:bg-muted text-foreground border border-border text-xs font-medium active:scale-95 transition-all cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5 text-foreground" />
-              <span>Add URL</span>
-            </button>
-          )}
+          <h1 className="text-lg font-semibold text-foreground tracking-tight">Search</h1>
         </div>
 
-        <div className="relative flex items-center">
-          <SearchIcon className="absolute left-3 w-4 h-4 text-muted-foreground pointer-events-none" />
+        <form
+          role="search"
+          className="relative flex items-center"
+          onSubmit={(event) => {
+            event.preventDefault();
+            inputRef.current?.blur();
+          }}
+        >
+          <SearchIcon className="absolute left-3 size-[18px] text-muted-foreground pointer-events-none" aria-hidden="true" />
           <input
-            type="text"
-            placeholder="Search titles, summaries, tags..."
+            ref={inputRef}
+            type="search"
+            enterKeyHint="search"
+            autoComplete="off"
+            autoCapitalize="none"
+            aria-label="Search bookmarks"
+            placeholder="Title, summary or tag"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            className="w-full bg-card border border-border rounded-lg pl-9 pr-8 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-foreground transition-colors"
+            onChange={(event) => changeQuery(event.target.value)}
+            className="w-full min-h-12 bg-muted border border-transparent rounded-xl pl-10 pr-12 py-2 text-base text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-foreground transition-colors [&::-webkit-search-cancel-button]:appearance-none"
           />
           {query && (
             <button
               type="button"
-              onClick={() => setQuery('')}
-              className="absolute right-2.5 p-1 rounded text-muted-foreground hover:text-foreground cursor-pointer"
+              onClick={clearSearch}
+              aria-label="Clear search"
+              className="absolute right-0 size-12 grid place-items-center rounded-xl text-muted-foreground hover:text-foreground cursor-pointer"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="size-[18px]" aria-hidden="true" />
             </button>
           )}
-        </div>
+        </form>
 
-        {/* Platform filter chips when query active */}
-        {query && (
-          <div className="overflow-x-auto no-scrollbar pt-2 flex items-center gap-1.5">
+        {term && (
+          <div
+            ref={filtersRef}
+            data-no-swipe
+            role="group"
+            aria-label="Filter by platform"
+            className="-mx-4 px-4 overflow-x-auto no-scrollbar mt-1 -mb-1.5 flex items-center gap-1.5"
+          >
             {PLATFORMS.map((item) => {
               const isSelected = selectedPlatform === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
+                  aria-pressed={isSelected}
                   onClick={() => setSelectedPlatform(item.id)}
-                  className={`whitespace-nowrap px-2.5 py-0.5 rounded text-[11px] transition-all cursor-pointer ${
-                    isSelected
-                      ? 'bg-foreground text-background font-medium'
-                      : 'text-muted-foreground hover:text-foreground bg-transparent border border-border/70 font-normal'
-                  }`}
+                  className="shrink-0 min-w-12 min-h-12 rounded-full whitespace-nowrap text-[13px] font-medium transition-all cursor-pointer"
                 >
-                  {item.label}
+                  <span className={`block rounded-full px-3 py-1.5 border ${
+                    isSelected
+                      ? 'bg-foreground text-background border-foreground'
+                      : 'text-muted-foreground hover:text-foreground border-border'
+                  }`}>
+                    {item.label}
+                  </span>
                 </button>
               );
             })}
           </div>
         )}
-      </div>
+      </header>
 
-      {/* Suggested Tags */}
-      {!query && tags.length > 0 && (
-        <div className="p-4">
-          <span className="text-xs font-mono uppercase tracking-wider text-muted-foreground block mb-2">Saved Tags</span>
-          <div className="flex flex-wrap gap-1.5">
-            {tags.slice(0, 15).map((t) => (
-              <button
-                key={t.tag}
-                type="button"
-                onClick={() => setQuery(t.tag)}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-mono bg-card hover:bg-muted text-foreground border border-border transition-all cursor-pointer active:scale-95"
-              >
-                <TagIcon className="w-3 h-3 text-muted-foreground" />
-                <span>{t.tag}</span>
-                <span className="text-[10px] text-muted-foreground">({t.count})</span>
-              </button>
-            ))}
+      <main className="flex-grow">
+        {!term ? (
+          tags.length > 0 ? (
+            <section className="px-4 py-5">
+              <h2 className="text-sm font-semibold text-foreground mb-3">Saved tags</h2>
+              <div className="flex flex-wrap gap-2">
+                {tags.map(({ tag, count }) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => changeQuery(tag)}
+                    className="inline-flex max-w-full min-h-12 items-center gap-2 px-3 rounded-xl text-sm bg-card hover:bg-muted text-foreground border border-border transition-all cursor-pointer active:scale-95"
+                  >
+                    <TagIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    <span className="truncate">{tag}</span>
+                    <span className="text-xs tabular-nums text-muted-foreground">{count}</span>
+                  </button>
+                ))}
+              </div>
+            </section>
+          ) : (
+            <div className="text-center py-14 px-6">
+              <SearchIcon className="size-7 mx-auto mb-3 text-muted-foreground" aria-hidden="true" />
+              <h2 className="text-base font-semibold text-foreground">Find a saved bookmark</h2>
+              <p className="text-sm text-muted-foreground mt-1">
+                {tagsFailed ? 'Saved tags couldn’t load. You can still search.' : 'Try a word from the title or summary.'}
+              </p>
+            </div>
+          )
+        ) : status === 'loading' ? (
+          <div role="status" className="flex items-center justify-center py-16 text-muted-foreground gap-2">
+            <Loader2 className="w-4 h-4 animate-spin text-foreground" aria-hidden="true" />
+            <span className="text-sm">Searching…</span>
           </div>
-        </div>
-      )}
-
-      {/* Results */}
-      <main className="mt-2 flex-grow">
-        {loading ? (
-          <div className="flex items-center justify-center py-16 text-muted-foreground gap-2">
-            <Loader2 className="w-4 h-4 animate-spin text-foreground" />
-            <span className="text-xs font-mono">Searching...</span>
+        ) : status === 'error' ? (
+          <div className="text-center py-14 px-6">
+            <AlertCircle className="size-7 mx-auto mb-3 text-muted-foreground" aria-hidden="true" />
+            <h2 role="alert" className="text-base font-semibold text-foreground">Couldn’t load results</h2>
+            <button
+              type="button"
+              onClick={() => { setStatus('loading'); setRetry((n) => n + 1); }}
+              className="mt-3 min-h-12 rounded-xl px-5 text-sm font-medium bg-foreground text-background"
+            >
+              Try again
+            </button>
           </div>
-        ) : searched && results.length === 0 ? (
-          <div className="text-center py-16 px-4">
-            <p className="text-xs font-medium text-foreground">No bookmarks matching "{query}"</p>
-            <p className="text-[11px] text-muted-foreground mt-1">Try another keyword, platform, or tag</p>
+        ) : visibleResults.length === 0 ? (
+          <div className="text-center py-14 px-6">
+            <h2 role="status" className="text-base font-semibold text-foreground">
+              {results.length ? 'No matches on this platform' : 'No matching bookmarks'}
+            </h2>
+            <p className="text-sm text-muted-foreground mt-1">
+              {results.length ? 'Your search matched bookmarks on other platforms.' : 'Try a different keyword or saved tag.'}
+            </p>
+            <button
+              type="button"
+              onClick={results.length ? showAllPlatforms : clearSearch}
+              className="mt-4 min-h-12 rounded-xl px-5 text-sm font-medium bg-foreground text-background"
+            >
+              {results.length ? 'Show all platforms' : 'Start over'}
+            </button>
           </div>
         ) : (
-          <MasonryFeed
-            bookmarks={results}
-            onSelectBookmark={onSelectBookmark}
-            onToggleFavorite={handleToggleFavorite}
-          />
+          <>
+            <p className="px-4 py-3 text-sm text-muted-foreground" role="status">
+              {visibleResults.length} {visibleResults.length === 1 ? 'result' : 'results'}
+            </p>
+            <MasonryFeed
+              bookmarks={visibleResults}
+              onSelectBookmark={onSelectBookmark}
+              onToggleFavorite={handleToggleFavorite}
+            />
+          </>
         )}
       </main>
     </div>

@@ -162,6 +162,7 @@ export class BookmarksService {
             .eq('normalized_url', normalized)
             .maybeSingle();
           if (existing) {
+            LocalDbService.removeBookmark(userId, id);
             LocalDbService.upsertBookmark(userId, existing);
             return existing;
           }
@@ -204,7 +205,7 @@ export class BookmarksService {
       limit?: number;
       offset?: number;
     }
-  ): Promise<{ bookmarks: Bookmark[]; total: number }> {
+  ): Promise<{ bookmarks: Bookmark[]; total: number; fromCache?: boolean }> {
     // 1. Direct Supabase Query
     try {
       let query = supabase
@@ -214,7 +215,9 @@ export class BookmarksService {
         .order('created_at', { ascending: false });
 
       if (params?.category && params.category !== 'All') {
-        query = query.eq('category', params.category);
+        query = params.category === 'Other'
+          ? query.or('category.eq.Other,category.is.null,category.eq.""')
+          : query.eq('category', params.category);
       }
 
       if (params?.platform && params.platform !== 'all') {
@@ -235,7 +238,7 @@ export class BookmarksService {
 
       const remoteBookmarks = (data || []).map((b) => this.normalizeBookmarkRow(b));
       // Cache fresh bookmarks locally if this was an unfiltered query
-      if (!params?.category && (!params?.platform || params.platform === 'all') && !params?.is_favorite) {
+      if (!params?.offset && !params?.category && (!params?.platform || params.platform === 'all') && !params?.is_favorite) {
         LocalDbService.saveBookmarks(userId, remoteBookmarks);
       }
 
@@ -247,7 +250,7 @@ export class BookmarksService {
       console.warn('Supabase query failed, returning local cache:', err);
       let cached = LocalDbService.getBookmarks(userId).map((b) => this.normalizeBookmarkRow(b));
       if (params?.category && params.category !== 'All') {
-        cached = cached.filter((b) => b.category === params.category);
+        cached = cached.filter((b) => (b.category || 'Other') === params.category);
       }
       if (params?.platform && params.platform !== 'all') {
         cached = cached.filter((b) => b.platform === params.platform);
@@ -255,7 +258,12 @@ export class BookmarksService {
       if (params?.is_favorite) {
         cached = cached.filter((b) => Boolean(b.is_favorite));
       }
-      return { bookmarks: cached, total: cached.length };
+      const offset = params?.offset ?? 0;
+      return {
+        bookmarks: cached.slice(offset, params?.limit ? offset + params.limit : undefined),
+        total: cached.length,
+        fromCache: true
+      };
     }
   }
 
@@ -387,7 +395,7 @@ export class BookmarksService {
       }
 
       // Secondary fallback: ILIKE search for partial substrings
-      const { data: fallbackData } = await supabase
+      const { data: fallbackData, error: fallbackError } = await supabase
         .from('bookmarks')
         .select('*')
         .eq('user_id', userId)
@@ -395,10 +403,12 @@ export class BookmarksService {
         .order('created_at', { ascending: false })
         .limit(40);
 
+      if (fallbackError) throw fallbackError;
       return (fallbackData || data || []).map((b) => this.normalizeBookmarkRow(b));
     } catch (err) {
       // Offline local search fallback
       const cached = LocalDbService.getBookmarks(userId);
+      if (!cached.length) throw err;
       const lower = q.toLowerCase();
       return cached.filter(
         (b) =>

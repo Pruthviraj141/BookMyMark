@@ -8,19 +8,25 @@ export interface AlertDialogProps {
 
 export const AlertDialog: React.FC<AlertDialogProps> = ({ isOpen, onClose, children }) => {
   useEffect(() => {
+    if (!isOpen) return;
+    const back = (event: Event) => { event.preventDefault(); onClose(); };
+    window.addEventListener('app-back', back);
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && isOpen) {
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('app-back', back);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+    <div role="alertdialog" aria-modal="true" aria-labelledby="alert-title" className="fixed inset-0 z-[100] flex items-center justify-center p-4">
       {children}
     </div>
   );
@@ -56,7 +62,7 @@ export const AlertDialogHeader: React.FC<React.HTMLAttributes<HTMLDivElement>> =
   ...props
 }) => {
   return (
-    <div className={`pb-3 font-semibold text-base text-foreground ${className}`} {...props}>
+    <div id="alert-title" className={`pb-3 font-semibold text-base text-foreground ${className}`} {...props}>
       {children}
     </div>
   );
@@ -80,7 +86,7 @@ export const AlertDialogFooter: React.FC<React.HTMLAttributes<HTMLDivElement>> =
   ...props
 }) => {
   return (
-    <div className={`pt-5 flex items-center justify-end gap-2.5 ${className}`} {...props}>
+    <div className={`pt-5 flex [&>button]:min-h-11 items-center justify-end gap-2.5 ${className}`} {...props}>
       {children}
     </div>
   );

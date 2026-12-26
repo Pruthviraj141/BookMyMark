@@ -15,10 +15,29 @@ export const AccountModal: React.FC<AccountModalProps> = ({
 }) => {
   const { user } = useAuth();
 
+  const closeButton = React.useRef<HTMLButtonElement>(null);
+  React.useEffect(() => {
+    if (!isOpen) return;
+    const opener = document.activeElement;
+    closeButton.current?.focus();
+    const dismiss = (e: Event) => {
+      if (e instanceof KeyboardEvent && e.key !== 'Escape') return;
+      e.preventDefault();
+      onClose();
+    };
+    window.addEventListener('keydown', dismiss);
+    window.addEventListener('app-back', dismiss);
+    return () => {
+      window.removeEventListener('keydown', dismiss);
+      window.removeEventListener('app-back', dismiss);
+      if (opener instanceof HTMLElement) opener.focus({ preventScroll: true });
+    };
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
+    <div role="dialog" aria-label="Account" aria-modal="true" className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
       {/* Backdrop */}
       <div
         onClick={onClose}
@@ -33,7 +52,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer"
+            ref={closeButton} aria-label="Close account" className="size-11 grid place-items-center rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -75,7 +94,7 @@ export const AccountModal: React.FC<AccountModalProps> = ({
               onClose();
               onRequestLogout();
             }}
-            className="w-full py-2 px-3 rounded-lg border border-border bg-background hover:bg-muted active:scale-98 text-xs font-medium text-foreground flex items-center justify-center gap-2 transition-all cursor-pointer"
+            className="w-full min-h-12 py-2 px-3 rounded-lg border border-border bg-background hover:bg-muted active:scale-98 text-sm font-medium text-foreground flex items-center justify-center gap-2 transition-all cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span>Sign Out</span>

@@ -20,9 +20,29 @@ const FavoritesScreen = lazy(() => import('./screens/FavoritesScreen.js').then((
 
 const PRIMARY_TABS: NavTab[] = ['home', 'search', 'categories'];
 
+const LoadingPane = () => (
+  <div role="status" className="p-5 text-sm text-muted-foreground">Loading bookmarks…</div>
+);
+
 const MainApp: React.FC = () => {
+  const { user } = useAuth();
+  return <Library key={user?.id ?? 'guest'} />;
+};
+
+const Library: React.FC = () => {
   const { user, loading } = useAuth();
   const [currentTab, setCurrentTab] = useState<NavTab>('home');
+  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
+  const categoryListOffset = useRef(0);
+  const categoryPane = useRef<HTMLDivElement>(null);
+  const selectCategory = (category: string | null) => {
+    if (category !== null) categoryListOffset.current = categoryPane.current?.scrollTop ?? 0;
+    setSelectedCategory(category);
+  };
+  React.useLayoutEffect(() => {
+    if (categoryPane.current) categoryPane.current.scrollTop = selectedCategory ? 0 : categoryListOffset.current;
+  }, [selectedCategory]);
+
   const [visitedTabs, setVisitedTabs] = useState<Set<NavTab>>(() => new Set(['home']));
   const [isFavoritesOpen, setIsFavoritesOpen] = useState(false);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -35,6 +55,15 @@ const MainApp: React.FC = () => {
     setSelectedBookmark((previous) => previous?.id === updated.id ? { ...previous, ...updated } : previous);
   }), []);
 
+  const selectTab = (tab: NavTab) => {
+    if (tab === currentTab) {
+      if (tab === 'categories' && selectedCategory) selectCategory(null);
+      else document.getElementById(`pane-${tab}`)?.scrollTo(0, 0);
+      return;
+    }
+    setCurrentTab(tab);
+  };
+
   // Swipe navigation tracking refs (guarantee zero interference with vertical scrolling)
   const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
   const isSwipingRef = useRef<boolean>(false);
@@ -43,12 +72,17 @@ const MainApp: React.FC = () => {
   // Hardware Back Button listener for Android
   useEffect(() => {
     const backHandler = CapacitorApp.addListener('backButton', ({ canGoBack }) => {
+      const dialog = document.querySelector('dialog[open]');
+      if (dialog && !dialog.dispatchEvent(new Event('cancel', { cancelable: true }))) return;
+      if (!window.dispatchEvent(new Event('app-back', { cancelable: true }))) return;
       if (selectedBookmark !== null) {
         setSelectedBookmark(null);
       } else if (isAddModalOpen) {
         setIsAddModalOpen(false);
       } else if (isFavoritesOpen) {
         setIsFavoritesOpen(false);
+      } else if (currentTab === 'categories' && selectedCategory) {
+        setSelectedCategory(null);
       } else if (currentTab !== 'home') {
         setCurrentTab('home');
       } else if (canGoBack) {
@@ -61,7 +95,7 @@ const MainApp: React.FC = () => {
     return () => {
       backHandler.then((h) => h.remove()).catch(() => {});
     };
-  }, [selectedBookmark, isAddModalOpen, isFavoritesOpen, currentTab]);
+  }, [selectedBookmark, isAddModalOpen, isFavoritesOpen, currentTab, selectedCategory]);
 
   // Horizontal swipe gesture handlers (Home ↔ Search ↔ Categories)
   const handleTouchStart = (e: React.TouchEvent) => {
@@ -75,7 +109,7 @@ const MainApp: React.FC = () => {
       target &&
       (target.closest('input') ||
         target.closest('textarea') ||
-        target.closest('button') ||
+        target.closest('nav, [role=dialog], [role=alertdialog]') ||
         target.closest('[data-no-swipe]'))
     ) {
       touchStartRef.current = null;
@@ -157,7 +191,7 @@ const MainApp: React.FC = () => {
   };
 
   const handleBookmarkUpdated = (updated: Bookmark) => {
-    setSelectedBookmark(updated);
+    setSelectedBookmark((previous) => previous?.id === updated.id ? { ...previous, ...updated } : previous);
     bookmarkEvents.emit('updated', updated);
   };
 
@@ -171,52 +205,49 @@ const MainApp: React.FC = () => {
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
-      className="min-h-screen bg-background text-foreground flex flex-col font-sans select-none antialiased transition-colors motion-reduce:transition-none"
+      onTouchCancel={() => { touchStartRef.current = null; }}
+      className="bg-background text-foreground flex flex-col select-none antialiased transition-colors motion-reduce:transition-none"
     >
-      {/* Active Screens (Instant 0ms keep-alive tab switching) */}
-      <div className="flex-grow">
-        <Suspense fallback={<div role="status" className="px-5 py-6 text-sm text-muted-foreground">Loading bookmarks…</div>}>
-        {isFavoritesOpen ? (
-          <FavoritesScreen
+      {/* Each pane owns its scroll position. Keep the library mounted underneath Favorites. */}
+      <div className="h-screen supports-[height:100dvh]:h-dvh overflow-hidden">
+        <div id="pane-home" hidden={isFavoritesOpen || currentTab !== 'home'} className="h-full overflow-y-auto">
+          <HomeScreen
             onSelectBookmark={setSelectedBookmark}
-            onBackToHome={() => setIsFavoritesOpen(false)}
+            onOpenAddModal={() => setIsAddModalOpen(true)}
+            onOpenFavorites={() => setIsFavoritesOpen(true)}
           />
-        ) : (
-          <>
-            <div className={currentTab === 'home' ? 'block' : 'hidden'}>
-              <HomeScreen
-                onSelectBookmark={setSelectedBookmark}
-                onOpenAddModal={() => setIsAddModalOpen(true)}
-                onOpenFavorites={() => setIsFavoritesOpen(true)}
-              />
-            </div>
-            {(currentTab === 'search' || visitedTabs.has('search')) && <div className={currentTab === 'search' ? 'block' : 'hidden'}>
-              <SearchScreen
-                onSelectBookmark={setSelectedBookmark}
-                onBackToHome={() => setCurrentTab('home')}
-                onOpenAddModal={() => setIsAddModalOpen(true)}
-              />
-            </div>}
-            {(currentTab === 'categories' || visitedTabs.has('categories')) && <div className={currentTab === 'categories' ? 'block' : 'hidden'}>
-              <CategoriesScreen
-                onSelectBookmark={setSelectedBookmark}
-                onBackToHome={() => setCurrentTab('home')}
-              />
-            </div>}
-          </>
+        </div>
+        {(currentTab === 'search' || visitedTabs.has('search')) && (
+          <div id="pane-search" hidden={isFavoritesOpen || currentTab !== 'search'} className="h-full overflow-y-auto">
+            <Suspense fallback={<LoadingPane />}>
+              <SearchScreen onSelectBookmark={setSelectedBookmark} onBackToHome={() => setCurrentTab('home')} />
+            </Suspense>
+          </div>
         )}
-        </Suspense>
+        {(currentTab === 'categories' || visitedTabs.has('categories')) && (
+          <div id="pane-categories" ref={categoryPane} hidden={isFavoritesOpen || currentTab !== 'categories'} className="h-full overflow-y-auto">
+            <Suspense fallback={<LoadingPane />}>
+              <CategoriesScreen
+                selectedCategory={selectedCategory}
+                onSelectCategory={selectCategory}
+                onSelectBookmark={setSelectedBookmark}
+                onBackToHome={() => setCurrentTab('home')}
+              />
+            </Suspense>
+          </div>
+        )}
+        {isFavoritesOpen && (
+          <div className="h-full overflow-y-auto">
+            <Suspense fallback={<LoadingPane />}>
+              <FavoritesScreen onSelectBookmark={setSelectedBookmark} onBackToHome={() => setIsFavoritesOpen(false)} />
+            </Suspense>
+          </div>
+        )}
       </div>
-
-      {/* Slim 3-Destination Bottom Navigation: Home, Search, Categories */}
       {!isFavoritesOpen && (
-        <BottomNavigation
-          currentTab={currentTab}
-          onSelectTab={setCurrentTab}
-        />
+        <BottomNavigation currentTab={currentTab} onSelectTab={selectTab} onAdd={() => setIsAddModalOpen(true)} />
       )}
 
-      {/* Modals & Detail Bottom Sheet (Instant 0ms rendering) */}
       {isAddModalOpen && (
         <AddBookmarkModal
           isOpen={isAddModalOpen}

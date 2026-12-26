@@ -65,13 +65,13 @@ const BookmarkDetails: React.FC<BookmarkDetailsProps> = ({
   const [title, setTitle] = useState(bookmark.title && !isUrl(bookmark.title) ? bookmark.title : '');
   const [notes, setNotes] = useState(bookmark.notes || '');
   const [category, setCategory] = useState(bookmark.category || '');
-  const [tagsInput, setTagsInput] = useState(bookmark.tags.join(', '));
+  const [tagsInput, setTagsInput] = useState((bookmark.tags ?? []).join(', '));
   const [saving, setSaving] = useState(false);
   const [reprocessing, setReprocessing] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { imageUrl, loading: coverLoading, onImageError } = useBookmarkCover(bookmark);
+  const { imageUrl, preview, loading: coverLoading, onImageError } = useBookmarkCover(bookmark);
   const sheetRef = React.useRef<HTMLDivElement>(null);
   const closeRef = React.useRef<HTMLButtonElement>(null);
 
@@ -113,7 +113,7 @@ const BookmarkDetails: React.FC<BookmarkDetailsProps> = ({
     setTitle(bookmark.title && !isUrl(bookmark.title) ? bookmark.title : '');
     setNotes(bookmark.notes || '');
     setCategory(bookmark.category || '');
-    setTagsInput(bookmark.tags.join(', '));
+    setTagsInput((bookmark.tags ?? []).join(', '));
     setError(null);
     setIsEditing(true);
   };
@@ -203,7 +203,10 @@ const BookmarkDetails: React.FC<BookmarkDetailsProps> = ({
     }
   };
 
-  const displayTitle = getCleanTitle();
+  const savedTitle = getCleanTitle();
+  const displayTitle = preview?.title && /^(Instagram Reel|X Post|Saved Bookmark|TikTok Video|Reddit Post)$/i.test(savedTitle)
+    ? cleanCaption(preview.title) || savedTitle
+    : savedTitle;
   const isPortrait = bookmark.platform === 'instagram' || bookmark.platform === 'tiktok';
 
   return (
@@ -225,7 +228,7 @@ const BookmarkDetails: React.FC<BookmarkDetailsProps> = ({
 
           {/* Sheet Header */}
           <div className="px-4 py-2 border-b border-border flex items-center justify-between shrink-0 bg-card">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 min-w-0">
               <PlatformBadge platform={bookmark.platform} showLabel />
               {bookmark.ai_status === 'pending' || bookmark.ai_status === 'processing' ? (
                 <span className="text-[11px] font-mono uppercase tracking-wide text-foreground px-2 py-0.5 rounded border border-border flex items-center gap-1.5 bg-muted/40">
@@ -233,7 +236,7 @@ const BookmarkDetails: React.FC<BookmarkDetailsProps> = ({
                   <span>Preparing preview</span>
                 </span>
               ) : bookmark.category ? (
-                <span className="text-[11px] font-mono uppercase tracking-wide text-muted-foreground px-2 py-0.5 rounded border border-border">
+                <span className="truncate text-xs font-medium text-muted-foreground px-2 py-0.5 rounded border border-border">
                   {bookmark.category}
                 </span>
               ) : null}
@@ -268,7 +271,7 @@ const BookmarkDetails: React.FC<BookmarkDetailsProps> = ({
           </div>
 
           {/* Scrollable Content Body */}
-          <div className="overflow-y-auto px-4 py-3.5 space-y-4 flex-grow">
+          <div className="overflow-y-auto overscroll-contain [overflow-wrap:anywhere] px-4 py-3.5 space-y-4 flex-grow">
             {error && (
               <div role="alert" className="p-3 rounded-lg bg-destructive/10 border border-destructive/30 text-xs text-destructive">
                 {error}
@@ -307,17 +310,17 @@ const BookmarkDetails: React.FC<BookmarkDetailsProps> = ({
             {/* Title / Edit Title */}
             {isEditing ? (
               <div className="space-y-1">
-                <label className="text-[11px] font-medium text-muted-foreground">Title</label>
+                <label htmlFor="edit-title" className="text-sm font-medium text-muted-foreground">Title</label>
                 <input
                   type="text"
-                  value={title}
+                  id="edit-title" value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  className="w-full bg-background border border-border rounded-lg px-3 py-2 text-xs font-medium text-foreground focus:outline-none focus:border-foreground"
+                  className="w-full min-h-12 bg-background border border-border rounded-lg px-3 py-2 text-base font-medium text-foreground focus:outline-none focus:border-foreground"
                 />
               </div>
             ) : (
               <div>
-                <h2 className="text-base font-medium text-foreground leading-snug tracking-tight">
+                <h2 className="text-lg font-semibold text-foreground leading-snug tracking-tight">
                   {displayTitle}
                 </h2>
                 <div className="flex items-center gap-1.5 mt-1 text-[11px] text-muted-foreground font-mono">
@@ -328,13 +331,13 @@ const BookmarkDetails: React.FC<BookmarkDetailsProps> = ({
             )}
 
             {/* AI Summary / Description or In-Progress Working Box */}
-            {(bookmark.summary || bookmark.description) ? (
+            {(bookmark.summary || bookmark.description || preview?.description) ? (
               <div className="p-3.5 rounded-lg bg-muted/30 border border-border/80 space-y-1">
                 <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground block">
                   {bookmark.summary ? 'AI Summary' : 'Description'}
                 </span>
-                <p className="text-xs text-foreground/90 leading-relaxed font-sans">
-                  {cleanCaption(bookmark.summary || bookmark.description)}
+                <p className="text-sm text-foreground/90 leading-relaxed font-sans">
+                  {cleanCaption(bookmark.summary || bookmark.description || preview?.description)}
                 </p>
               </div>
             ) : (bookmark.ai_status === 'pending' || bookmark.ai_status === 'processing') ? (
@@ -358,23 +361,23 @@ const BookmarkDetails: React.FC<BookmarkDetailsProps> = ({
             {/* Notes / Edit Notes */}
             {isEditing ? (
               <div className="space-y-1">
-                <label className="text-[11px] font-medium text-muted-foreground">Personal Notes</label>
+                <label htmlFor="edit-personal-notes" className="text-sm font-medium text-muted-foreground">Personal Notes</label>
                 <textarea
-                  value={notes}
+                  id="edit-personal-notes" value={notes}
                   onChange={(e) => setNotes(e.target.value)}
                   rows={2}
                   placeholder="Add notes..."
-                  className="w-full bg-background border border-border rounded-lg p-2.5 text-xs text-foreground focus:outline-none focus:border-foreground"
+                  className="w-full min-h-12 bg-background border border-border rounded-lg p-2.5 text-base text-foreground focus:outline-none focus:border-foreground"
                 />
               </div>
-            ) : notes ? (
+            ) : bookmark.notes ? (
               <div className="p-3 rounded-lg bg-muted/20 border border-border space-y-1">
                 <span className="text-[10px] font-mono uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
                   <FileText className="w-3 h-3" />
                   Personal Notes
                 </span>
                 <p className="text-xs text-foreground/80 leading-relaxed whitespace-pre-wrap">
-                  {notes}
+                  {bookmark.notes}
                 </p>
               </div>
             ) : null}
@@ -383,23 +386,23 @@ const BookmarkDetails: React.FC<BookmarkDetailsProps> = ({
             {isEditing ? (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-muted-foreground">Category</label>
+                  <label htmlFor="edit-category" className="text-sm font-medium text-muted-foreground">Category</label>
                   <input
                     type="text"
-                    value={category}
+                    id="edit-category" value={category}
                     onChange={(e) => setCategory(e.target.value)}
                     placeholder="e.g. Technology"
-                    className="w-full bg-background border border-border rounded-lg px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:border-foreground"
+                    className="w-full min-h-12 bg-background border border-border rounded-lg px-2.5 py-1.5 text-base text-foreground focus:outline-none focus:border-foreground"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[11px] font-medium text-muted-foreground">Tags</label>
+                  <label htmlFor="edit-tags" className="text-sm font-medium text-muted-foreground">Tags</label>
                   <input
                     type="text"
-                    value={tagsInput}
+                    id="edit-tags" value={tagsInput}
                     onChange={(e) => setTagsInput(e.target.value)}
                     placeholder="tag1, tag2"
-                    className="w-full bg-background border border-border rounded-lg px-2.5 py-1.5 text-xs text-foreground focus:outline-none focus:border-foreground"
+                    className="w-full min-h-12 bg-background border border-border rounded-lg px-2.5 py-1.5 text-base text-foreground focus:outline-none focus:border-foreground"
                   />
                 </div>
               </div>
@@ -433,7 +436,7 @@ const BookmarkDetails: React.FC<BookmarkDetailsProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsEditing(false)}
-                  className="flex-1 py-2 rounded-lg border border-border text-xs font-medium text-muted-foreground hover:bg-muted transition-colors cursor-pointer"
+                  className="flex-1 min-h-12 py-2 rounded-xl border border-border text-xs font-medium text-muted-foreground hover:bg-muted transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -441,7 +444,7 @@ const BookmarkDetails: React.FC<BookmarkDetailsProps> = ({
                   type="button"
                   onClick={handleSaveEdit}
                   disabled={saving}
-                  className="flex-1 py-2 rounded-lg bg-foreground hover:opacity-90 text-xs font-medium text-background flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
+                  className="flex-1 min-h-12 py-2 rounded-xl bg-foreground hover:opacity-90 text-xs font-medium text-background flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
                 >
                   {saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
                   Save

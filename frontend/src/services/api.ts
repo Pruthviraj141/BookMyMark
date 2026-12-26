@@ -59,7 +59,7 @@ export const api = {
       search?: string;
       limit?: number;
       offset?: number;
-    }): Promise<{ bookmarks: Bookmark[]; total: number }> => {
+    }): Promise<{ bookmarks: Bookmark[]; total: number; fromCache?: boolean }> => {
       const { userId } = await getCurrentSession();
       if (params?.search && params.search.trim()) {
         const results = await BookmarksService.searchBookmarks(userId, params.search.trim());
@@ -135,11 +135,12 @@ export const api = {
     // 9. Tags directly from Supabase
     getTags: async (): Promise<TagCount[]> => {
       const { userId } = await getCurrentSession();
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from('bookmarks')
         .select('tags')
         .eq('user_id', userId);
 
+      if (error) throw error;
       const tagMap: Record<string, number> = {};
       (data || []).forEach((row) => {
         if (Array.isArray(row.tags)) {

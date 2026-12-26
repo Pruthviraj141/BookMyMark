@@ -29,7 +29,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const id = Math.random().toString(36).slice(2, 9);
     const item: ToastItem = { id, title, description, variant, duration };
 
-    setToasts((prev) => [item, ...prev]);
+    setToasts((prev) => [item, ...prev.filter(t => t.title !== title)].slice(0, 2));
 
     if (duration > 0) {
       setTimeout(() => {
@@ -48,6 +48,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         {toasts.map((t) => (
           <div
             key={t.id}
+            role={t.variant === 'error' ? 'alert' : 'status'}
             className={`pointer-events-auto flex items-start gap-3 p-3.5 rounded-2xl shadow-xl border backdrop-blur-xl animate-slide-up transition-all ${
               t.variant === 'success'
                 ? 'bg-card/95 border-emerald-500/40 text-foreground'
@@ -72,13 +73,14 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             <div className="flex-grow min-w-0">
               <p className="text-xs font-semibold text-foreground tracking-tight">{t.title}</p>
               {t.description && (
-                <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">{t.description}</p>
+                <p className="line-clamp-2 text-xs text-muted-foreground mt-0.5 leading-snug">{t.description}</p>
               )}
             </div>
             <button
               type="button"
+              aria-label="Dismiss notification"
               onClick={() => removeToast(t.id)}
-              className="p-1 rounded-lg text-muted-foreground hover:text-foreground active:scale-95 transition-colors"
+              className="-my-2 -mr-2 size-11 grid place-items-center shrink-0 rounded-lg text-muted-foreground hover:text-foreground active:scale-95 transition-colors"
             >
               <X className="w-4 h-4" />
             </button>

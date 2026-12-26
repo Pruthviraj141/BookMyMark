@@ -46,7 +46,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [availablePlatforms, setAvailablePlatforms] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
+  const closeAccount = useCallback(() => setIsAccountModalOpen(false), []);
   const [isLogoutDialogOpen, setIsLogoutDialogOpen] = useState(false);
+  const [total, setTotal] = useState(0);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [offline, setOffline] = useState(false);
+  const pageSize = React.useRef(50);
   const requestId = React.useRef(0);
   const shareSync = React.useRef<Promise<void> | null>(null);
 
@@ -66,7 +71,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   }, [user?.id]);
 
   const fetchBookmarks = useCallback(async () => {
-    if (!user?.id) return;
+    if (!user?.id) { setLoading(false); return; }
     const request = ++requestId.current;
     setError(null);
     try {
@@ -82,22 +87,25 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       }
       await shareSync.current.catch(() => {});
       const activePlatform = ALL_PLATFORMS.find((platform) => platform.id === selectedPlatform)?.platform;
-      const { bookmarks: fetched } = await api.bookmarks.list({ platform: activePlatform, limit: 50 });
+      const { bookmarks: fetched, total, fromCache } = await api.bookmarks.list({ platform: activePlatform, limit: pageSize.current });
       if (request !== requestId.current) return;
       setBookmarks(fetched);
+      setTotal(total);
+      setOffline(Boolean(fromCache));
       setAvailablePlatforms((previous) => {
         const next = new Set(previous);
         fetched.forEach((bookmark) => { if (bookmark.platform) next.add(bookmark.platform); });
         return next;
       });
-    } catch (error) {
+    } catch {
       if (request === requestId.current) {
-        setError(error instanceof Error ? error.message : 'Failed to load bookmarks');
+        setError('Couldn’t refresh your library. Try again.');
       }
     } finally {
       if (request === requestId.current) {
         setLoading(false);
         setRefreshing(false);
+        setLoadingMore(false);
       }
     }
   }, [selectedPlatform, user?.id]);
@@ -110,6 +118,31 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const handleRefresh = async () => {
     setRefreshing(true);
     await fetchBookmarks();
+  };
+
+  const loadMore = async () => {
+    if (loadingMore) return;
+    const request = ++requestId.current;
+    setLoadingMore(true);
+    try {
+      const page = await api.bookmarks.list({
+        platform: selectedPlatform, offset: bookmarks.length, limit: 50
+      });
+      if (request !== requestId.current) return;
+      if (Boolean(page.fromCache) !== offline) {
+        if (page.fromCache) setOffline(true);
+        else await fetchBookmarks();
+        return;
+      }
+      setBookmarks(previous => [...new Map([...previous, ...page.bookmarks].map(b => [b.id, b])).values()]);
+      setAvailablePlatforms(previous => new Set([...previous, ...page.bookmarks.map(b => b.platform)]));
+      pageSize.current = bookmarks.length + page.bookmarks.length;
+      setTotal(page.total);
+    } catch {
+      toast({ title: 'Couldn’t load older bookmarks. Try again.', variant: 'error' });
+    } finally {
+      if (request === requestId.current) setLoadingMore(false);
+    }
   };
 
   // Realtime subscription for automatic instant sync & AI updates
@@ -134,10 +167,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             LocalDbService.upsertBookmark(user.id, updated);
           } else if (payload.eventType === 'INSERT') {
             const created = payload.new as Bookmark;
-            setBookmarks((prev) => {
-              if (prev.some((b) => b.id === created.id)) return prev;
-              return [created, ...prev];
-            });
+            bookmarkEvents.emit('created', created);
             LocalDbService.upsertBookmark(user.id, created);
             if (created.platform) {
               setAvailablePlatforms((prev) => new Set(prev).add(created.platform!));
@@ -166,6 +196,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   // In-app instant bookmark events (0ms optimistic UI updates on add/edit/delete)
   useEffect(() => {
     const unsubCreated = bookmarkEvents.on('created', (created) => {
+      if (selectedPlatform !== 'all' && created.platform !== selectedPlatform) {
+        setAvailablePlatforms(previous => new Set(previous).add(created.platform));
+        return;
+      }
       setBookmarks((prev) => {
         if (prev.some((b) => b.id === created.id)) return prev;
         return [created, ...prev];
@@ -195,54 +229,50 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       unsubDeleted();
       unsubRefresh();
     };
-  }, [fetchBookmarks]);
+  }, [fetchBookmarks, selectedPlatform]);
 
+  // Coalesce overlapping focus, resume and visibility notifications.
+  const lastResume = React.useRef(0);
   // Auto-refresh when app resumes from background (after native share from Instagram, X, YouTube, etc.)
   useEffect(() => {
-    let appStateHandle: any = null;
-    CapacitorApp.addListener('appStateChange', ({ isActive }) => {
-      if (isActive) {
-        fetchBookmarks();
-      }
-    }).then((handle) => {
-      appStateHandle = handle;
-    }).catch(() => {});
-
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'visible') {
-        fetchBookmarks();
-      }
+    const resume = () => {
+      if (document.hidden || Date.now() - lastResume.current < 1000) return;
+      lastResume.current = Date.now();
+      void fetchBookmarks();
     };
-
-    const onFocus = () => {
-      fetchBookmarks();
-    };
-
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener('focus', onFocus);
-
+    const handle = CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+      if (isActive) resume();
+    });
+    document.addEventListener('visibilitychange', resume);
+    window.addEventListener('focus', resume);
+    window.addEventListener('online', resume);
     return () => {
-      if (appStateHandle) {
-        appStateHandle.remove();
-      }
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.removeEventListener('focus', onFocus);
+      void handle.then(listener => listener.remove()).catch(() => {});
+      document.removeEventListener('visibilitychange', resume);
+      window.removeEventListener('focus', resume);
+      window.removeEventListener('online', resume);
     };
   }, [fetchBookmarks]);
 
-  // Auto-refresh when bookmarks are undergoing AI classification in background
+  // Realtime is primary. Limit fallback reads for stale pending items.
+  const pendingIds = bookmarks
+    .filter(b => b.ai_status === 'pending' || b.ai_status === 'processing')
+    .map(b => b.id).join(',');
   useEffect(() => {
-    const hasPendingAi = bookmarks.some(
-      (b) => b.ai_status === 'pending' || b.ai_status === 'processing'
-    );
-    if (!hasPendingAi) return;
-
-    const timer = setTimeout(() => {
-      fetchBookmarks();
-    }, 3500);
-
-    return () => clearTimeout(timer);
-  }, [bookmarks, fetchBookmarks]);
+    if (!pendingIds || offline) return;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const delays = [3500, 6500, 12000, 24000];
+    const schedule = (index: number) => {
+      if (stopped || index >= delays.length) return;
+      timer = setTimeout(async () => {
+        if (!document.hidden) await fetchBookmarks();
+        schedule(index + 1);
+      }, delays[index]);
+    };
+    schedule(0);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [pendingIds, fetchBookmarks, offline]);
 
   // Dynamic platform filter calculation: only show platforms with existing bookmarks!
   const visiblePlatforms = useMemo(() => {
@@ -270,6 +300,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         duration: 2000
       });
     } catch {
+      toast({ title: 'Couldn’t update Favorites', variant: 'error' });
       setBookmarks((prev) =>
         prev.map((b) => (b.id === bookmark.id ? { ...b, is_favorite: !newFav } : b))
       );
@@ -278,7 +309,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   return (
     <>
-      <div className="flex flex-col min-h-screen pb-20 bg-background transition-colors">
+      <div className="flex flex-col min-h-full pb-[calc(5rem+env(safe-area-inset-bottom))] bg-background transition-colors">
         {/* Top Header: Extremely minimal, editorial Swiss aesthetic */}
         <header className="sticky top-0 z-30 bg-background/95 backdrop-blur-xl px-4 py-3 border-b border-border flex items-center justify-between pt-[max(0.75rem,env(safe-area-inset-top))]">
           {/* Left: BookMyMark branding (tap to open account details) */}
@@ -293,41 +324,41 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </button>
 
           {/* Right: Favorites button, Refresh button & Light/Dark Theme toggle */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center">
             {/* Favorites button at top */}
             <button
               type="button"
               onClick={onOpenFavorites}
-              className="p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted border border-border/80 transition-colors cursor-pointer active:scale-95"
+              className="size-11 grid place-items-center rounded-full text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer active:scale-95"
               title="Favorites"
               aria-label="Favorites"
             >
-              <Heart className="w-4 h-4 text-foreground" />
+              <Heart className="size-[19px] text-foreground" />
             </button>
 
             {/* Refresh button */}
             <button
               type="button"
-              onClick={handleRefresh}
-              className="p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted border border-border/80 transition-colors cursor-pointer active:scale-95"
+              disabled={refreshing || loadingMore} onClick={handleRefresh}
+              className="size-11 grid place-items-center rounded-full text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer active:scale-95"
               title="Refresh library"
               aria-label="Refresh library"
             >
-              <RotateCw className={`w-4 h-4 text-foreground ${refreshing ? 'animate-spin' : ''}`} />
+              <RotateCw className={`size-[19px] text-foreground ${refreshing ? 'animate-spin' : ''}`} />
             </button>
 
             {/* Theme toggle: Light / Dark directly */}
             <button
               type="button"
               onClick={handleToggleTheme}
-              className="p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted border border-border/80 transition-colors cursor-pointer active:scale-95"
+              className="size-11 grid place-items-center rounded-full text-muted-foreground hover:text-foreground hover:bg-muted transition-colors cursor-pointer active:scale-95"
               title={`Theme: ${isDark ? 'Dark' : 'Light'}. Tap to switch`}
               aria-label="Toggle Theme"
             >
               {!isDark ? (
-                <Sun className="w-4 h-4 text-foreground" />
+                <Sun className="size-[19px] text-foreground" />
               ) : (
-                <Moon className="w-4 h-4 text-foreground" />
+                <Moon className="size-[19px] text-foreground" />
               )}
             </button>
           </div>
@@ -335,15 +366,22 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
         {/* Dynamic Platform Filters (only platforms with existing bookmarks) */}
         {visiblePlatforms.length > 1 && (
-          <div className="overflow-x-auto no-scrollbar py-2 px-3.5 flex items-center gap-1.5 border-b border-border/60 bg-background">
+          <div data-no-swipe className="overflow-x-auto no-scrollbar py-2 px-3.5 flex items-center gap-1.5 border-b border-border/60 bg-background">
             {visiblePlatforms.map((item) => {
               const isSelected = selectedPlatform === item.id;
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setSelectedPlatform(item.id)}
-                  className={`whitespace-nowrap px-3 py-1 rounded-md text-xs transition-all cursor-pointer ${
+                  aria-pressed={isSelected}
+                  onClick={() => {
+                    if (isSelected) return;
+                    pageSize.current = 50;
+                    setBookmarks([]);
+                    setLoading(true);
+                    setSelectedPlatform(item.id);
+                  }}
+                  className={`whitespace-nowrap min-h-10 px-4 rounded-full text-[13px] transition-all cursor-pointer ${
                     isSelected
                       ? 'bg-foreground text-background font-medium'
                       : 'text-muted-foreground hover:text-foreground bg-transparent border border-border/70 font-normal'
@@ -356,16 +394,22 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           </div>
         )}
 
+        {offline && (
+          <div role="status" className="mx-4 mt-3 px-3 rounded-xl bg-muted flex items-center justify-between text-sm">
+            <span>{bookmarks.length ? 'Showing saved copies' : 'Library offline'}</span>
+            <button type="button" onClick={handleRefresh} className="min-h-11 px-2 font-semibold">Retry</button>
+          </div>
+        )}
         {/* Error state */}
         {error && (
-          <div className="mx-4 mt-3 p-3 rounded-xl bg-destructive/10 border border-destructive/30 text-xs text-destructive flex items-center gap-2">
+          <div role="alert" className="mx-4 mt-3 p-3 rounded-xl bg-destructive/10 border border-destructive/30 text-xs text-destructive flex items-center gap-2">
             <span>{error}</span>
           </div>
         )}
 
         {/* Editorial Masonry Feed */}
         <main className="mt-3 flex-grow">
-          {!loading && bookmarks.length === 0 ? (
+          {!loading && bookmarks.length === 0 && !offline ? (
             <div className="flex flex-col items-center justify-center p-8 mt-16 text-center max-w-xs mx-auto">
               <div className="w-12 h-12 rounded-xl bg-card border border-border flex items-center justify-center mb-3 text-foreground">
                 <BookmarkPlus className="w-5 h-5 stroke-[1.5]" />
@@ -388,11 +432,17 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
             </div>
           ) : (
             <MasonryFeed
-              bookmarks={bookmarks}
+              bookmarks={selectedPlatform === 'all' ? bookmarks : bookmarks.filter(b => b.platform === selectedPlatform)}
               onSelectBookmark={onSelectBookmark}
               onToggleFavorite={handleToggleFavorite}
               loading={loading}
             />
+          )}
+          {!loading && bookmarks.length > 0 && bookmarks.length < total && (
+            <button type="button" onClick={loadMore} disabled={loadingMore || refreshing}
+              className="block mx-auto my-4 min-h-12 rounded-full bg-muted px-6 text-sm font-semibold">
+              {loadingMore ? 'Loading…' : 'Load older bookmarks'}
+            </button>
           )}
         </main>
       </div>
@@ -400,7 +450,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       {/* Account Sheet Modal */}
       <AccountModal
         isOpen={isAccountModalOpen}
-        onClose={() => setIsAccountModalOpen(false)}
+        onClose={closeAccount}
         onRequestLogout={() => setIsLogoutDialogOpen(true)}
       />
 

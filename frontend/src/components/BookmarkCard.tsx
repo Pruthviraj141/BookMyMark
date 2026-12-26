@@ -58,6 +58,7 @@ interface BookmarkCardProps {
 
 const BookmarkCardInner: React.FC<BookmarkCardProps> = ({ bookmark, onClick, onToggleFavorite }) => {
   const { toast } = useToast();
+  const [favoriting, setFavoriting] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [isNearViewport, setIsNearViewport] = useState(bookmark.platform === 'youtube');
   const cardRef = React.useRef<HTMLDivElement>(null);
@@ -99,7 +100,7 @@ const BookmarkCardInner: React.FC<BookmarkCardProps> = ({ bookmark, onClick, onT
 
   const getCleanTitle = () => {
     const stored = bookmark.title?.trim();
-    const placeholder = stored === cleanHost || /^(?:Instagram Reel|X Post|YouTube Video|Saved Bookmark)$/i.test(stored || '');
+    const placeholder = stored?.toLowerCase() === cleanHost || /^(?:Instagram Reel|X Post|YouTube Video|Saved Bookmark)$/i.test(stored || '');
     const raw = (!placeholder && stored) || preview?.title || bookmark.shared_text || stored;
     const cleaned = cleanCaption(raw);
     if (cleaned && !isUrl(cleaned)) return cleaned.slice(0, 90);
@@ -143,11 +144,7 @@ const BookmarkCardInner: React.FC<BookmarkCardProps> = ({ bookmark, onClick, onT
           <Skeleton variant="rectangular" className="absolute inset-0 motion-reduce:animate-none" aria-hidden="true" />
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center p-3 text-center bg-muted/20 relative">
-            <PlatformBadge platform={bookmark.platform} showLabel={false} className="opacity-70 mb-1.5" />
-            <span className="text-xs text-foreground font-medium truncate max-w-[85%]">
-              {displayTitle}
-            </span>
-            <span className="text-[10px] text-muted-foreground font-mono mt-0.5">
+            <span className="text-sm text-foreground font-medium truncate max-w-full mt-4">
               {cleanHost}
             </span>
           </div>
@@ -159,10 +156,20 @@ const BookmarkCardInner: React.FC<BookmarkCardProps> = ({ bookmark, onClick, onT
         </div>
 
         {/* Quiet favorite toggle (monochrome black/white) */}
-        {onToggleFavorite && bookmark.is_favorite && (
-          <div className="absolute top-2 right-2 z-10 p-1 rounded-md bg-background/85 text-foreground backdrop-blur-xs border border-border/80 shadow-2xs">
-            <Heart className="w-3 h-3 fill-foreground text-foreground" />
-          </div>
+        {onToggleFavorite && (
+          <button type="button" aria-label={bookmark.is_favorite ? 'Remove favorite' : 'Add favorite'}
+            aria-pressed={Boolean(bookmark.is_favorite)} disabled={favoriting}
+            className="absolute top-0 right-0 z-10 size-11 grid place-items-center rounded-full cursor-pointer"
+            onClick={async event => {
+              event.stopPropagation();
+              setFavoriting(true);
+              try { await onToggleFavorite(bookmark); }
+              finally { setFavoriting(false); }
+            }}>
+            <span className="size-7 grid place-items-center rounded-full bg-background/85 text-foreground backdrop-blur-xs border border-border/80 shadow-2xs">
+              <Heart aria-hidden="true" className={bookmark.is_favorite ? 'size-4 fill-foreground' : 'size-4'} />
+            </span>
+          </button>
         )}
 
       </div>
@@ -176,14 +183,14 @@ const BookmarkCardInner: React.FC<BookmarkCardProps> = ({ bookmark, onClick, onT
             <span className="uppercase tracking-wider font-medium text-[10px]">Preparing preview</span>
           </div>
         ) : bookmark.category && bookmark.category !== 'Other' ? (
-          <span className="text-[10.5px] font-mono tracking-wider uppercase text-muted-foreground/90 font-medium mb-1">
+          <span className="truncate text-xs text-muted-foreground font-medium mb-1">
             {bookmark.category}
           </span>
         ) : null}
 
         {/* Bookmark Title: High contrast, prominent font-semibold, comfortable line height */}
         <h3 className="text-[14px] sm:text-[15px] font-semibold text-foreground leading-[1.35] tracking-tight">
-          <button type="button" className="block w-full text-left line-clamp-2 rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2"
+          <button type="button" className="w-full text-left [overflow-wrap:anywhere] line-clamp-2 rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2"
             onClick={(event) => { event.stopPropagation(); onClick(bookmark); }}>
             {displayTitle}
           </button>
@@ -198,14 +205,14 @@ const BookmarkCardInner: React.FC<BookmarkCardProps> = ({ bookmark, onClick, onT
         )}
 
         {/* Short description: comfortable reading size, balanced contrast */}
-        {displaySummary ? (
-          <p className="text-[12.5px] text-muted-foreground font-normal line-clamp-2 leading-relaxed mt-1">
+        {displaySummary && !displaySummary.startsWith(displayTitle) ? (
+          <p className="text-[12.5px] text-muted-foreground font-normal line-clamp-2 leading-snug mt-1">
             {displaySummary}
           </p>
         ) : null}
 
         {/* Subtle saved-time information */}
-        <span className="text-[10.5px] text-muted-foreground/70 font-mono mt-2">
+        <span className="text-[11px] text-muted-foreground mt-2">
           {formatRelativeTime(bookmark.created_at)}
         </span>
       </div>

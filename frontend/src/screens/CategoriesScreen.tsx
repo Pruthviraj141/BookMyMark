@@ -1,6 +1,5 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
-  ArrowLeft,
   Cpu,
   Brain,
   GraduationCap,
@@ -23,19 +22,19 @@ import {
   HeartPulse,
   Sparkles,
   TrendingUp,
-  Folder,
-  Loader2
+  Folder
 } from 'lucide-react';
-import { MasonryFeed } from '../components/MasonryFeed.js';
+import { BookmarkCollection, CollectionEmpty, CollectionHeader, CollectionNotice } from '../components/BookmarkCollection.js';
 import { api } from '../services/api.js';
 import { PreviewService } from '../services/preview.service.js';
 import { LocalDbService } from '../services/local-db.service.js';
 import { useAuth } from '../context/AuthContext.js';
-import { useToast } from '../components/ui/Toast.js';
 import { bookmarkEvents } from '../services/bookmarkEvents.js';
-import type { Bookmark } from '../types/index.js';
+import type { Bookmark, CategoryCount } from '../types/index.js';
 
 interface CategoriesScreenProps {
+  selectedCategory: string | null;
+  onSelectCategory: (category: string | null) => void;
   onSelectBookmark: (bookmark: Bookmark) => void;
   onBackToHome: () => void;
 }
@@ -196,265 +195,157 @@ function getCategoryTheme(name: string): {
   };
 }
 
-export const CategoriesScreen: React.FC<CategoriesScreenProps> = ({
-  onSelectBookmark,
-  onBackToHome
-}) => {
-  const { user } = useAuth();
-  const { toast } = useToast();
+// Collect each category's first usable cover in a single pass over the local rows.
+function buildCards(items: Bookmark[], counts?: CategoryCount[]): CategoryCardData[] {
+  const cards = new Map<string, CategoryCardData>();
+  for (const { category, count } of counts ?? []) {
+    if (count > 0) cards.set(category, { category, count, previewImageUrl: null });
+  }
+  for (const item of items) {
+    const category = item.category || 'Other';
+    let card = cards.get(category);
+    if (!card) {
+      if (counts) continue;
+      card = { category, count: 0, previewImageUrl: null };
+      cards.set(category, card);
+    }
+    if (!counts) card.count++;
+    card.previewImageUrl ??= PreviewService.getBookmarkCoverUrl(item);
+  }
+  return [...cards.values()];
+}
+
+const gridClasses = 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5 px-3.5 sm:px-4';
+
+export function CategoriesScreen({ onSelectBookmark, onBackToHome, selectedCategory, onSelectCategory }: CategoriesScreenProps) {
+  const userId = useAuth().user?.id;
   const [categories, setCategories] = useState<CategoryCardData[]>(() => {
-    if (!user?.id) return [];
-    try {
-      const cached = LocalDbService.getBookmarks(user.id);
-      if (!cached || cached.length === 0) return [];
-      const countsMap: Record<string, number> = {};
-      cached.forEach((b) => {
-        const cat = b.category || 'Other';
-        countsMap[cat] = (countsMap[cat] || 0) + 1;
-      });
-      return Object.entries(countsMap)
-        .filter(([_, count]) => count > 0)
-        .map(([category, count]) => {
-          const match = cached.find(
-            (b) => b.category?.toLowerCase() === category.toLowerCase() && PreviewService.getBookmarkCoverUrl(b)
-          );
-          return {
-            category,
-            count,
-            previewImageUrl: match ? PreviewService.getBookmarkCoverUrl(match) : null
-          };
-        });
-    } catch {
-      return [];
-    }
+    const cached = userId ? LocalDbService.getBookmarks(userId) : [];
+    return Array.isArray(cached) ? buildCards(cached) : [];
   });
+  const [loading, setLoading] = useState(categories.length === 0);
+  const [failed, setFailed] = useState(false);
+  const request = useRef(0);
 
-  const [loading, setLoading] = useState(false);
-  const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
-  const [categoryBookmarks, setCategoryBookmarks] = useState<Bookmark[]>([]);
-  const [loadingCategoryBookmarks, setLoadingCategoryBookmarks] = useState(false);
-
-  // Load dynamic categories with preview images from bookmarks in parallel
   const loadCategories = useCallback(async () => {
+    const id = ++request.current;
     try {
-      const cached = user?.id ? LocalDbService.getBookmarks(user.id) : [];
-      const [counts, listRes] = await Promise.all([
-        api.bookmarks.getCategories().catch(() => []),
-        cached.length === 0 ? api.bookmarks.list({ limit: 100 }).catch(() => ({ bookmarks: [] })) : Promise.resolve({ bookmarks: cached })
+      const cached = userId ? LocalDbService.getBookmarks(userId) : [];
+      const [counts, previews] = await Promise.all([
+        api.bookmarks.getCategories(),
+        cached.length
+          ? { bookmarks: cached, fromCache: false }
+          : api.bookmarks.list({ limit: 100 }).catch(() => ({ bookmarks: [], fromCache: true }))
       ]);
-
-      const validCounts = counts.filter((c) => c.count > 0);
-      const allItems = cached.length > 0 ? cached : (listRes?.bookmarks || []);
-
-      const cards: CategoryCardData[] = validCounts.map((cat) => {
-        const match = allItems.find(
-          (b) => b.category?.toLowerCase() === cat.category.toLowerCase() && PreviewService.getBookmarkCoverUrl(b)
-        );
-        return {
-          category: cat.category,
-          count: cat.count,
-          previewImageUrl: match ? PreviewService.getBookmarkCoverUrl(match) : null
-        };
-      });
-
-      setCategories(cards);
-    } catch (err) {
-      console.warn('Failed to load categories:', err);
+      if (id === request.current) {
+        if (!counts.length && previews.fromCache) {
+          setFailed(true);
+        } else {
+          setCategories(buildCards(previews.bookmarks, counts));
+          setFailed(false);
+        }
+      }
+    } catch {
+      if (id === request.current) setFailed(true);
     } finally {
-      setLoading(false);
+      if (id === request.current) setLoading(false);
     }
-  }, [user?.id]);
+  }, [userId]);
 
   useEffect(() => {
-    loadCategories();
-  }, [loadCategories]);
-
-  // Synchronize with global bookmark mutations
-  useEffect(() => {
-    const unsubDeleted = bookmarkEvents.on('deleted', (deletedId) => {
-      setCategoryBookmarks((prev) => prev.filter((b) => b.id !== deletedId));
-      loadCategories();
-    });
-
-    const unsubCreated = bookmarkEvents.on('created', () => {
-      loadCategories();
-    });
-
-    const unsubUpdated = bookmarkEvents.on('updated', (updated) => {
-      setCategoryBookmarks((prev) =>
-        prev.map((b) => (b.id === updated.id ? { ...b, ...updated } : b))
-      );
-      loadCategories();
-    });
-
+    void loadCategories();
+    const deleted = bookmarkEvents.on('deleted', loadCategories);
+    const created = bookmarkEvents.on('created', loadCategories);
+    const updated = bookmarkEvents.on('updated', loadCategories);
     return () => {
-      unsubDeleted();
-      unsubCreated();
-      unsubUpdated();
+      deleted();
+      created();
+      updated();
     };
   }, [loadCategories]);
 
-  const handleSelectCategory = async (catName: string) => {
-    setSelectedCategory(catName);
-    setLoadingCategoryBookmarks(true);
-    try {
-      const res = await api.bookmarks.list({ category: catName, limit: 60 });
-      setCategoryBookmarks(res.bookmarks);
-    } catch (err) {
-      console.warn('Failed to load category bookmarks:', err);
-    } finally {
-      setLoadingCategoryBookmarks(false);
-    }
-  };
-
-  const handleToggleFavorite = async (bookmark: Bookmark) => {
-    const newFav = !bookmark.is_favorite;
-    setCategoryBookmarks((prev) =>
-      prev.map((b) => (b.id === bookmark.id ? { ...b, is_favorite: newFav } : b))
+  if (selectedCategory) {
+    return (
+      <BookmarkCollection
+        key={selectedCategory}
+        category={selectedCategory}
+        onSelectBookmark={onSelectBookmark}
+        onBack={() => onSelectCategory(null)}
+      />
     );
-    try {
-      await api.bookmarks.update(bookmark.id, { is_favorite: newFav });
-      toast({
-        title: newFav ? 'Added to Favorites' : 'Removed from Favorites',
-        variant: 'default',
-        duration: 2000
-      });
-    } catch {
-      setCategoryBookmarks((prev) =>
-        prev.map((b) => (b.id === bookmark.id ? { ...b, is_favorite: !newFav } : b))
-      );
-    }
-  };
+  }
 
   return (
-    <div className="flex flex-col min-h-screen pb-20 bg-background transition-colors">
-      {/* Categories Header */}
-      <header className="sticky top-0 z-30 bg-background/95 backdrop-blur-xl px-4 py-3 border-b border-border flex items-center justify-between pt-[max(0.75rem,env(safe-area-inset-top))]">
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={() => {
-              if (selectedCategory) {
-                setSelectedCategory(null);
-              } else {
-                onBackToHome();
-              }
+    <div className="flex flex-col min-h-full pb-[calc(5rem+env(safe-area-inset-bottom))] bg-background transition-colors">
+      <CollectionHeader
+        title="Categories"
+        subtitle="Browse bookmarks by topic"
+        count={categories.length || (!loading && !failed ? 0 : undefined)}
+        onBack={onBackToHome}
+      />
+      <main className="mt-4 grow" aria-busy={loading}>
+        {failed && (
+          <CollectionNotice
+            message="Couldn’t refresh categories."
+            retry={() => {
+              setFailed(false);
+              setLoading(true);
+              void loadCategories();
             }}
-            className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted active:scale-95 transition-all cursor-pointer"
-            title="Back"
-          >
-            <ArrowLeft className="w-5 h-5" />
-          </button>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-sm font-semibold text-foreground tracking-tight leading-none">
-                {selectedCategory || 'Categories'}
-              </h1>
-              <span className="text-[10.5px] font-mono px-1.5 py-0.5 rounded bg-muted text-foreground border border-border">
-                {selectedCategory ? categoryBookmarks.length : categories.length}
-              </span>
-            </div>
-            <span className="text-[11px] text-muted-foreground font-normal">
-              {selectedCategory ? 'Category collection' : 'Explore by topics'}
-            </span>
+          />
+        )}
+        {!categories.length && loading ? (
+          <div role="status" className={gridClasses}>
+            <span className="sr-only">Loading categories…</span>
+            {[1, 2, 3, 4, 5, 6].map((n) => (
+              <div key={n} className="min-h-40 rounded-2xl bg-muted/40 animate-pulse border border-border/60" />
+            ))}
           </div>
-        </div>
-      </header>
-
-      {/* Main Content Area */}
-      <main className="mt-3 flex-grow">
-        {selectedCategory ? (
-          <div>
-            {loadingCategoryBookmarks ? (
-              <div className="flex items-center justify-center py-20 text-muted-foreground gap-2">
-                <Loader2 className="w-4 h-4 animate-spin text-foreground" />
-                <span className="text-xs font-mono">Loading bookmarks...</span>
-              </div>
-            ) : categoryBookmarks.length === 0 ? (
-              <div className="text-center py-16 px-4">
-                <p className="text-sm font-medium text-foreground">No bookmarks in {selectedCategory}</p>
-                <p className="text-xs text-muted-foreground mt-1">Saved items in this category will appear here</p>
-              </div>
-            ) : (
-              <MasonryFeed
-                bookmarks={categoryBookmarks}
-                onSelectBookmark={onSelectBookmark}
-                onToggleFavorite={handleToggleFavorite}
-              />
-            )}
+        ) : categories.length ? (
+          <div className={gridClasses}>
+            {categories.map((item) => {
+              const theme = getCategoryTheme(item.category);
+              const Icon = theme.icon;
+              return (
+                <button
+                  key={item.category}
+                  type="button"
+                  data-category={item.category}
+                  onClick={() => onSelectCategory(item.category)}
+                  className="group relative min-h-40 rounded-2xl overflow-hidden border border-border/80 bg-card active:scale-[0.98] transition-transform cursor-pointer flex flex-col gap-5 justify-between p-3.5 text-left select-none shadow-xs focus-visible:outline-2 focus-visible:outline-offset-2"
+                >
+                  {item.previewImageUrl && (
+                    <img
+                      key={item.previewImageUrl}
+                      src={item.previewImageUrl}
+                      alt=""
+                      loading="lazy"
+                      decoding="async"
+                      referrerPolicy="no-referrer"
+                      onError={(event) => { event.currentTarget.hidden = true; }}
+                      className="absolute inset-0 w-full h-full object-cover transition-transform duration-300 group-hover:scale-103"
+                    />
+                  )}
+                  <span className={`absolute inset-0 ${item.previewImageUrl ? 'bg-gradient-to-b' : 'bg-gradient-to-br'} ${theme.gradient}`} />
+                  <span className={`relative self-start p-2.5 rounded-xl shadow-md ${theme.badgeBg}`}>
+                    <Icon className="size-5 stroke-[2]" />
+                  </span>
+                  <span className="relative flex flex-col text-white">
+                    <span className="text-base font-bold tracking-tight leading-snug line-clamp-2 [overflow-wrap:anywhere] drop-shadow-xs">
+                      {item.category}
+                    </span>
+                    <span className="text-xs font-medium tabular-nums mt-1 drop-shadow-2xs">
+                      {item.count.toLocaleString()} {item.count === 1 ? 'bookmark' : 'bookmarks'}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
           </div>
-        ) : (
-          <div>
-            {loading ? (
-              <div className="grid grid-cols-2 gap-3.5 px-3.5 sm:px-4">
-                {[1, 2, 3, 4, 5, 6].map((n) => (
-                  <div
-                    key={n}
-                    className="h-38 rounded-2xl bg-muted/40 animate-pulse border border-border/60"
-                  />
-                ))}
-              </div>
-            ) : categories.length === 0 ? (
-              <div className="text-center py-20 px-4">
-                <p className="text-sm font-medium text-foreground">No categories yet</p>
-                <p className="text-xs text-muted-foreground mt-1">
-                  Saved bookmarks are automatically organized by AI
-                </p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-2 gap-3.5 px-3.5 sm:px-4">
-                {categories.map((item) => {
-                  const theme = getCategoryTheme(item.category);
-                  const Icon = theme.icon;
-
-                  return (
-                    <div
-                      key={item.category}
-                      onClick={() => handleSelectCategory(item.category)}
-                      className="group relative h-40 rounded-2xl overflow-hidden border border-border/80 bg-card active:scale-[0.98] transition-transform cursor-pointer flex flex-col justify-between p-3.5 select-none shadow-xs"
-                    >
-                      {/* Colorful Background Gradient & Cover Image Preview */}
-                      {item.previewImageUrl ? (
-                        <>
-                          <img
-                            src={item.previewImageUrl}
-                            alt={item.category}
-                            loading="lazy"
-                            decoding="async"
-                            crossOrigin="anonymous"
-                            referrerPolicy="no-referrer"
-                            className="absolute inset-0 w-full h-full object-cover transition-transform duration-300 group-hover:scale-103"
-                          />
-                          <div className={`absolute inset-0 bg-gradient-to-t ${theme.gradient}`} />
-                        </>
-                      ) : (
-                        <div className={`absolute inset-0 bg-gradient-to-br ${theme.gradient}`} />
-                      )}
-
-                      {/* Top: Colorful Icon Badge */}
-                      <div className="relative z-10 self-start">
-                        <div className={`p-2.5 rounded-xl shadow-md ${theme.badgeBg}`}>
-                          <Icon className="w-4 h-4 stroke-[2]" />
-                        </div>
-                      </div>
-
-                      {/* Bottom: Title & Count */}
-                      <div className="relative z-10 flex flex-col">
-                        <span className="text-[14.5px] font-bold text-white tracking-tight leading-snug line-clamp-1 drop-shadow-xs">
-                          {item.category}
-                        </span>
-                        <span className="text-[11px] font-mono mt-0.5 text-white/85 drop-shadow-2xs">
-                          {item.count} {item.count === 1 ? 'bookmark' : 'bookmarks'}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
+        ) : !failed && (
+          <CollectionEmpty icon={Folder} title="No categories yet" hint="Save your first bookmark and it will be grouped here by topic." />
         )}
       </main>
     </div>
   );
-};
+}
