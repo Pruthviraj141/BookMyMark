@@ -11,20 +11,29 @@ import { App as CapacitorApp } from '@capacitor/app';
 import { bookmarkEvents } from './services/bookmarkEvents.js';
 import type { Bookmark } from './types/index.js';
 
-import { SearchScreen } from './screens/SearchScreen.js';
-import { CategoriesScreen } from './screens/CategoriesScreen.js';
-import { FavoritesScreen } from './screens/FavoritesScreen.js';
 import { AddBookmarkModal } from './components/AddBookmarkModal.js';
 import { BookmarkDetailModal } from './components/BookmarkDetailModal.js';
+
+const SearchScreen = lazy(() => import('./screens/SearchScreen.js').then(({ SearchScreen }) => ({ default: SearchScreen })));
+const CategoriesScreen = lazy(() => import('./screens/CategoriesScreen.js').then(({ CategoriesScreen }) => ({ default: CategoriesScreen })));
+const FavoritesScreen = lazy(() => import('./screens/FavoritesScreen.js').then(({ FavoritesScreen }) => ({ default: FavoritesScreen })));
 
 const PRIMARY_TABS: NavTab[] = ['home', 'search', 'categories'];
 
 const MainApp: React.FC = () => {
   const { user, loading } = useAuth();
   const [currentTab, setCurrentTab] = useState<NavTab>('home');
+  const [visitedTabs, setVisitedTabs] = useState<Set<NavTab>>(() => new Set(['home']));
   const [isFavoritesOpen, setIsFavoritesOpen] = useState(false);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [selectedBookmark, setSelectedBookmark] = useState<Bookmark | null>(null);
+  useEffect(() => {
+    setVisitedTabs((previous) => previous.has(currentTab) ? previous : new Set(previous).add(currentTab));
+  }, [currentTab]);
+
+  useEffect(() => bookmarkEvents.on('updated', (updated) => {
+    setSelectedBookmark((previous) => previous?.id === updated.id ? { ...previous, ...updated } : previous);
+  }), []);
 
   // Swipe navigation tracking refs (guarantee zero interference with vertical scrolling)
   const touchStartRef = useRef<{ x: number; y: number; time: number } | null>(null);
@@ -162,10 +171,11 @@ const MainApp: React.FC = () => {
       onTouchStart={handleTouchStart}
       onTouchMove={handleTouchMove}
       onTouchEnd={handleTouchEnd}
-      className="min-h-screen bg-background text-foreground flex flex-col font-sans select-none antialiased transition-colors"
+      className="min-h-screen bg-background text-foreground flex flex-col font-sans select-none antialiased transition-colors motion-reduce:transition-none"
     >
       {/* Active Screens (Instant 0ms keep-alive tab switching) */}
       <div className="flex-grow">
+        <Suspense fallback={<div role="status" className="px-5 py-6 text-sm text-muted-foreground">Loading bookmarks…</div>}>
         {isFavoritesOpen ? (
           <FavoritesScreen
             onSelectBookmark={setSelectedBookmark}
@@ -180,21 +190,22 @@ const MainApp: React.FC = () => {
                 onOpenFavorites={() => setIsFavoritesOpen(true)}
               />
             </div>
-            <div className={currentTab === 'search' ? 'block' : 'hidden'}>
+            {(currentTab === 'search' || visitedTabs.has('search')) && <div className={currentTab === 'search' ? 'block' : 'hidden'}>
               <SearchScreen
                 onSelectBookmark={setSelectedBookmark}
                 onBackToHome={() => setCurrentTab('home')}
                 onOpenAddModal={() => setIsAddModalOpen(true)}
               />
-            </div>
-            <div className={currentTab === 'categories' ? 'block' : 'hidden'}>
+            </div>}
+            {(currentTab === 'categories' || visitedTabs.has('categories')) && <div className={currentTab === 'categories' ? 'block' : 'hidden'}>
               <CategoriesScreen
                 onSelectBookmark={setSelectedBookmark}
                 onBackToHome={() => setCurrentTab('home')}
               />
-            </div>
+            </div>}
           </>
         )}
+        </Suspense>
       </div>
 
       {/* Slim 3-Destination Bottom Navigation: Home, Search, Categories */}

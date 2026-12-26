@@ -1,4 +1,4 @@
-import React, { createContext, useContext } from 'react';
+import React, { createContext } from 'react';
 import { Loader2 } from 'lucide-react';
 
 export type ButtonVariant = 'default' | 'solid' | 'outline' | 'secondary' | 'ghost' | 'destructive' | 'link';

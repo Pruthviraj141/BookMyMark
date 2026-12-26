@@ -13,7 +13,8 @@ import {
 } from 'lucide-react';
 import { PlatformBadge } from './PlatformBadge.js';
 import { api } from '../services/api.js';
-import { PreviewService } from '../services/preview.service.js';
+import { useBookmarkCover } from '../hooks/useBookmarkCover.js';
+import { Skeleton } from './ui/Skeleton.js';
 import { NativeSessionBridge } from '../services/nativeBridge.js';
 import { formatRelativeTime } from '../utils/date.js';
 import { cleanCaption } from '../utils/text.js';
@@ -29,15 +30,19 @@ interface BookmarkDetailModalProps {
   onBookmarkDeleted: (id: string) => void;
 }
 
-export const BookmarkDetailModal: React.FC<BookmarkDetailModalProps> = ({
+export const BookmarkDetailModal: React.FC<BookmarkDetailModalProps> = ({ bookmark, isOpen, ...props }) => {
+  if (!isOpen || !bookmark) return null;
+  return <BookmarkDetails key={bookmark.id} bookmark={bookmark} {...props} />;
+};
+
+type BookmarkDetailsProps = Omit<BookmarkDetailModalProps, 'bookmark' | 'isOpen'> & { bookmark: Bookmark };
+
+const BookmarkDetails: React.FC<BookmarkDetailsProps> = ({
   bookmark,
-  isOpen,
   onClose,
   onBookmarkUpdated,
   onBookmarkDeleted
 }) => {
-  if (!isOpen || !bookmark) return null;
-
   const { toast } = useToast();
   const isUrl = (s?: string | null) => Boolean(s && (s.startsWith('http://') || s.startsWith('https://') || s.includes('://')));
   const targetUrl = bookmark.original_url || bookmark.url || '';
@@ -66,32 +71,44 @@ export const BookmarkDetailModal: React.FC<BookmarkDetailModalProps> = ({
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [previewImage, setPreviewImage] = useState<string | null>(
-    PreviewService.getBookmarkCoverUrl(bookmark)
-  );
-  const [imageError, setImageError] = useState(false);
+  const { imageUrl, loading: coverLoading, onImageError } = useBookmarkCover(bookmark);
+  const sheetRef = React.useRef<HTMLDivElement>(null);
+  const closeRef = React.useRef<HTMLButtonElement>(null);
 
   React.useEffect(() => {
+    const opener = document.activeElement;
+    closeRef.current?.focus();
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
+  }, []);
+
+  const handleSheetKeys = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (isDeleteDialogOpen) return;
+    if (event.key === 'Escape') onClose();
+    if (event.key !== 'Tab') return;
+    const fields = Array.from(sheetRef.current?.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), a[href]'
+    ) ?? []);
+    const first = fields[0];
+    const last = fields.at(-1);
+    if (event.shiftKey && document.activeElement === first && last) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last && first) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
+  const beginEdit = () => {
     setTitle(bookmark.title && !isUrl(bookmark.title) ? bookmark.title : '');
     setNotes(bookmark.notes || '');
     setCategory(bookmark.category || '');
     setTagsInput(bookmark.tags.join(', '));
-    setIsEditing(false);
     setError(null);
-    setImageError(false);
-
-    const directCover = PreviewService.getBookmarkCoverUrl(bookmark);
-    if (directCover) {
-      setPreviewImage(directCover);
-      return;
-    }
-    setPreviewImage(null);
-    if (targetUrl) {
-      api.bookmarks.getLinkPreview(targetUrl).then((p) => {
-        if (p?.imageUrl) setPreviewImage(p.imageUrl);
-      }).catch(() => {});
-    }
-  }, [bookmark, targetUrl]);
+    setIsEditing(true);
+  };
 
   const handleOpenOriginal = () => {
     NativeSessionBridge.openAppUrl(targetUrl);
@@ -186,11 +203,12 @@ export const BookmarkDetailModal: React.FC<BookmarkDetailModalProps> = ({
         {/* Dimmed backdrop */}
         <div
           onClick={onClose}
-          className="fixed inset-0 bg-black/60 backdrop-blur-xs animate-fade-in"
+          className="fixed inset-0 bg-black/60 backdrop-blur-xs animate-fade-in motion-reduce:animate-none"
         />
 
         {/* Partially expanded editorial bottom sheet (approx 75vh) */}
-        <div className="relative z-10 w-full max-w-lg bg-card border-t border-x border-border rounded-t-2xl shadow-2xl flex flex-col max-h-[78vh] overflow-hidden animate-slide-up pb-[max(1rem,env(safe-area-inset-bottom))] transition-colors">
+        <div ref={sheetRef} role="dialog" aria-modal="true" aria-label={displayTitle} onKeyDown={handleSheetKeys}
+          className="relative z-10 w-full max-w-lg bg-card border-t border-x border-border rounded-t-2xl shadow-2xl flex flex-col max-h-[85dvh] overflow-hidden animate-slide-up motion-reduce:animate-none pb-[max(1rem,env(safe-area-inset-bottom))]">
           {/* Visual Drag Handle */}
           <div className="pt-2.5 pb-1 flex justify-center shrink-0">
             <span className="w-8 h-1 rounded-full bg-border" />
@@ -202,8 +220,8 @@ export const BookmarkDetailModal: React.FC<BookmarkDetailModalProps> = ({
               <PlatformBadge platform={bookmark.platform} showLabel />
               {bookmark.ai_status === 'pending' || bookmark.ai_status === 'processing' ? (
                 <span className="text-[11px] font-mono uppercase tracking-wide text-foreground px-2 py-0.5 rounded border border-border flex items-center gap-1.5 bg-muted/40">
-                  <Loader2 className="w-3 h-3 animate-spin text-foreground" />
-                  <span>AI Working...</span>
+                  <Loader2 className="w-3 h-3 animate-spin motion-reduce:animate-none text-foreground" />
+                  <span>Preparing preview</span>
                 </span>
               ) : bookmark.category ? (
                 <span className="text-[11px] font-mono uppercase tracking-wide text-muted-foreground px-2 py-0.5 rounded border border-border">
@@ -216,7 +234,9 @@ export const BookmarkDetailModal: React.FC<BookmarkDetailModalProps> = ({
               <button
                 type="button"
                 onClick={handleToggleFavorite}
-                className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted active:scale-95 transition-all cursor-pointer"
+                aria-label={bookmark.is_favorite ? 'Remove favorite' : 'Add favorite'}
+                aria-pressed={Boolean(bookmark.is_favorite)}
+                className="min-w-11 min-h-11 grid place-items-center p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted active:scale-95 transition-all cursor-pointer"
                 title={bookmark.is_favorite ? 'Favorited' : 'Favorite'}
               >
                 <Heart
@@ -228,8 +248,10 @@ export const BookmarkDetailModal: React.FC<BookmarkDetailModalProps> = ({
 
               <button
                 type="button"
+                ref={closeRef}
+                aria-label="Close bookmark"
                 onClick={onClose}
-                className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted active:scale-95 transition-all cursor-pointer"
+                className="min-w-11 min-h-11 grid place-items-center p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted active:scale-95 transition-all cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -245,20 +267,24 @@ export const BookmarkDetailModal: React.FC<BookmarkDetailModalProps> = ({
             )}
 
             {/* Prominent Cover Image Preview */}
-            {previewImage && !imageError && (
-              <div
+            {coverLoading && (
+              <Skeleton className="w-full aspect-video max-h-52 motion-reduce:animate-none" aria-hidden="true" />
+            )}
+            {imageUrl && (
+              <button
+                type="button"
+                aria-label="Open original content"
                 onClick={handleOpenOriginal}
                 className={`relative w-full ${
                   isPortrait ? 'aspect-[4/5] max-h-72' : 'aspect-video max-h-52'
                 } rounded-xl overflow-hidden bg-muted border border-border/70 cursor-pointer group`}
               >
                 <img
-                  src={previewImage}
+                  src={imageUrl}
                   alt={displayTitle}
                   referrerPolicy="no-referrer"
-                  crossOrigin="anonymous"
-                  onError={() => setImageError(true)}
-                  className="w-full h-full object-cover object-center group-hover:scale-101 transition-transform duration-200"
+                  onError={onImageError}
+                  className="w-full h-full object-cover object-center"
                 />
                 <div className="absolute inset-0 bg-black/25 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
                   <span className="px-3 py-1 rounded bg-black/80 text-white text-xs font-medium flex items-center gap-1.5">
@@ -266,7 +292,7 @@ export const BookmarkDetailModal: React.FC<BookmarkDetailModalProps> = ({
                     Open content
                   </span>
                 </div>
-              </div>
+              </button>
             )}
 
             {/* Title / Edit Title */}
@@ -305,13 +331,19 @@ export const BookmarkDetailModal: React.FC<BookmarkDetailModalProps> = ({
             ) : (bookmark.ai_status === 'pending' || bookmark.ai_status === 'processing') ? (
               <div className="p-3.5 rounded-xl bg-card border border-border/80 space-y-1.5">
                 <div className="flex items-center gap-2 text-foreground text-xs font-mono">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-foreground" />
-                  <span className="font-medium">AI Classification in Progress</span>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none text-foreground" />
+                  <span className="font-medium">Preparing bookmark details</span>
                 </div>
                 <p className="text-[11px] text-muted-foreground leading-relaxed">
-                  Extracting caption, detecting topic, and generating instant insights...
+                  You can open the original while BookMyMark fetches its details.
                 </p>
               </div>
+            ) : bookmark.ai_status === 'failed' || bookmark.ai_status === 'insufficient_content' ? (
+              <p className="text-sm text-muted-foreground leading-relaxed">
+                {bookmark.ai_status === 'failed'
+                  ? 'The preview could not be prepared. You can refresh it or open the original.'
+                  : 'The source did not provide a public caption. You can still open the original.'}
+              </p>
             ) : null}
 
             {/* Notes / Edit Notes */}
@@ -411,9 +443,9 @@ export const BookmarkDetailModal: React.FC<BookmarkDetailModalProps> = ({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setIsEditing(true)}
-                    className="p-2 rounded-lg bg-card hover:bg-muted text-muted-foreground hover:text-foreground border border-border transition-colors cursor-pointer active:scale-95"
-                    title="Edit bookmark"
+                    onClick={beginEdit}
+                    className="min-w-11 min-h-11 grid place-items-center rounded-lg bg-card hover:bg-muted text-muted-foreground hover:text-foreground border border-border transition-colors cursor-pointer motion-safe:active:scale-95"
+                    aria-label="Edit bookmark"
                   >
                     <Edit2 className="w-4 h-4" />
                   </button>
@@ -422,17 +454,17 @@ export const BookmarkDetailModal: React.FC<BookmarkDetailModalProps> = ({
                     type="button"
                     onClick={handleReprocessAI}
                     disabled={reprocessing}
-                    className="p-2 rounded-lg bg-card hover:bg-muted text-muted-foreground hover:text-foreground border border-border transition-colors cursor-pointer active:scale-95 disabled:opacity-50"
-                    title="Re-run AI categorization"
+                    className="min-w-11 min-h-11 grid place-items-center rounded-lg bg-card hover:bg-muted text-muted-foreground hover:text-foreground border border-border transition-colors cursor-pointer motion-safe:active:scale-95 disabled:opacity-50"
+                    aria-label="Refresh preview"
                   >
-                    <RotateCw className={`w-4 h-4 ${reprocessing ? 'animate-spin text-foreground' : ''}`} />
+                    <RotateCw className={`w-4 h-4 ${reprocessing ? 'animate-spin motion-reduce:animate-none text-foreground' : ''}`} />
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setIsDeleteDialogOpen(true)}
-                    className="p-2 rounded-lg bg-card hover:bg-muted text-muted-foreground hover:text-foreground border border-border transition-colors cursor-pointer active:scale-95"
-                    title="Delete bookmark"
+                    className="min-w-11 min-h-11 grid place-items-center rounded-lg bg-card hover:bg-muted text-muted-foreground hover:text-foreground border border-border transition-colors cursor-pointer motion-safe:active:scale-95"
+                    aria-label="Delete bookmark"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -442,10 +474,10 @@ export const BookmarkDetailModal: React.FC<BookmarkDetailModalProps> = ({
                 <button
                   type="button"
                   onClick={handleOpenOriginal}
-                  className="px-4 py-2 rounded-lg bg-foreground hover:opacity-90 active:scale-95 text-xs font-medium text-background flex items-center gap-1.5 transition-all cursor-pointer"
+                  className="min-h-11 px-3 rounded-lg bg-foreground hover:opacity-90 active:scale-95 text-xs font-medium text-background flex items-center gap-1.5 transition-all cursor-pointer"
                 >
                   <ExternalLink className="w-3.5 h-3.5" />
-                  <span>Open Original Post</span>
+                  <span>Open original</span>
                 </button>
               </>
             )}

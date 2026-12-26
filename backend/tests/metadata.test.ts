@@ -1,8 +1,57 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { MetadataService } from '../src/services/metadata.service.js';
+import { ExtractorService } from '../src/services/extractor.service.js';
 import { isSafePublicUrl, normalizeUrl, extractUrlFromText } from '../src/utils/url.utils.js';
 
 describe('MetadataService & URL Security', () => {
+  it('uses the matching Instagram post embed when the public page has no image', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('<meta property="og:description" content="A guide to urban gardening.">', {
+        headers: { 'Content-Type': 'text/html' }
+      }))
+      .mockResolvedValueOnce(new Response('<img class="EmbeddedMediaImage" src="https://scontent.cdninstagram.com/cover.jpg">', {
+        headers: { 'Content-Type': 'text/html' }
+      }));
+    try {
+      const result = await ExtractorService.extract('https://www.instagram.com/p/Example_01/?igsh=tracking');
+      expect(result.description).toBe('A guide to urban gardening.');
+      expect(result.thumbnail_url).toBe('https://scontent.cdninstagram.com/cover.jpg');
+      expect(result.cover_source).toBe('instagram_embed');
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+        'https://www.instagram.com/p/Example_01/',
+        'https://www.instagram.com/p/Example_01/embed/captioned/'
+      ]);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it('preserves share text when Instagram exposes neither a page nor an embed', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(null, { status: 403 }));
+    try {
+      const result = await ExtractorService.extract('https://www.instagram.com/reel/Example_02/', 'A balcony gardening guide https://example.org');
+      expect(result.description).toBe('A balcony gardening guide');
+      expect(result.thumbnail_url).toBeNull();
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
+  it('keeps useful article metadata and resolves relative cover URLs', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(
+      '<title>Designing a self-watering planter</title><meta property="og:image" content="/cover.webp">',
+      { headers: { 'Content-Type': 'text/html' } }
+    ));
+    try {
+      const result = await ExtractorService.extract('https://example.com/articles/planter');
+      expect(result.title).toBe('Designing a self-watering planter');
+      expect(result.thumbnail_url).toBe('https://example.com/cover.webp');
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
   it('extracts metadata correctly from a controlled HTML fixture', () => {
     const fixtureHtml = `
       <!DOCTYPE html>

@@ -2,22 +2,12 @@ import React, { useState, useEffect } from 'react';
 import { PlatformBadge } from './PlatformBadge.js';
 import { formatRelativeTime } from '../utils/date.js';
 import { AlertCircle, Loader2, Heart } from 'lucide-react';
-import { api, type LinkPreviewData } from '../services/api.js';
-import { PreviewService } from '../services/preview.service.js';
+import { api } from '../services/api.js';
+import { useBookmarkCover } from '../hooks/useBookmarkCover.js';
+import { Skeleton } from './ui/Skeleton.js';
+import { useToast } from './ui/Toast.js';
 import { cleanCaption } from '../utils/text.js';
 import type { Bookmark } from '../types/index.js';
-
-// In-memory preview cache for the current session (never saved to database)
-const previewMemoryCache = new Map<string, Promise<LinkPreviewData | null>>();
-
-function getCachedLinkPreview(url: string): Promise<LinkPreviewData | null> {
-  let promise = previewMemoryCache.get(url);
-  if (!promise) {
-    promise = api.bookmarks.getLinkPreview(url);
-    previewMemoryCache.set(url, promise);
-  }
-  return promise;
-}
 
 // Single high-performance shared IntersectionObserver for all cards
 type ObserverCallback = () => void;
@@ -67,51 +57,31 @@ interface BookmarkCardProps {
 }
 
 const BookmarkCardInner: React.FC<BookmarkCardProps> = ({ bookmark, onClick, onToggleFavorite }) => {
-  const [imageError, setImageError] = useState(false);
-  const [preview, setPreview] = useState<LinkPreviewData | null>(null);
+  const { toast } = useToast();
+  const [retrying, setRetrying] = useState(false);
   const [isNearViewport, setIsNearViewport] = useState(bookmark.platform === 'youtube');
   const cardRef = React.useRef<HTMLDivElement>(null);
 
   const targetUrl = bookmark.url || bookmark.original_url || '';
-  const storedCoverUrl = PreviewService.getBookmarkCoverUrl(bookmark);
+  const { imageUrl, preview, loading, onImageError } = useBookmarkCover(bookmark, isNearViewport);
+  const processing = retrying || bookmark.ai_status === 'pending' || bookmark.ai_status === 'processing';
 
-  // Reset image error if bookmark cover updates (e.g. via Realtime after AI enrichment)
   useEffect(() => {
-    setImageError(false);
-  }, [bookmark.cover_storage_path, bookmark.thumbnail_url]);
+    if (isNearViewport || !cardRef.current) return;
+    return observeNearViewport(cardRef.current, () => setIsNearViewport(true));
+  }, [isNearViewport]);
 
-  // 1. Shared IntersectionObserver: Trigger preview fetch when approaching viewport (only if no stored cover)
-  useEffect(() => {
-    if (storedCoverUrl || bookmark.platform === 'youtube' || !cardRef.current) {
-      setIsNearViewport(true);
-      return;
+  const retryPreview = async () => {
+    setRetrying(true);
+    try {
+      await api.bookmarks.reprocess(bookmark.id);
+      toast({ title: 'Preview refresh requested', variant: 'default' });
+    } catch {
+      toast({ title: 'Could not refresh the preview', description: 'Check your connection and try again.', variant: 'error' });
+    } finally {
+      setRetrying(false);
     }
-
-    return observeNearViewport(cardRef.current, () => {
-      setIsNearViewport(true);
-    });
-  }, [storedCoverUrl, bookmark.platform]);
-
-  // 2. Fetch link preview data only when we don't already have a persisted cover
-  useEffect(() => {
-    if (storedCoverUrl || !isNearViewport || !targetUrl) return;
-
-    let isMounted = true;
-    getCachedLinkPreview(targetUrl)
-      .then((data) => {
-        if (isMounted && data) {
-          setPreview(data);
-        }
-      })
-      .catch(() => {});
-
-    return () => {
-      isMounted = false;
-    };
-  }, [storedCoverUrl, isNearViewport, targetUrl]);
-
-  // Prefer permanent edge-cached R2/Storage cover or YouTube URL before ephemeral link-preview
-  const activeImageUrl = !imageError ? (storedCoverUrl || preview?.imageUrl || null) : null;
+  };
 
   // Natural aspect ratio: portrait for Reels/TikTok, landscape for YouTube/Web
   const isPortraitContent = bookmark.platform === 'instagram' || bookmark.platform === 'tiktok';
@@ -128,7 +98,9 @@ const BookmarkCardInner: React.FC<BookmarkCardProps> = ({ bookmark, onClick, onT
   const isUrl = (s?: string | null) => Boolean(s && (s.startsWith('http://') || s.startsWith('https://') || s.includes('://')));
 
   const getCleanTitle = () => {
-    const raw = bookmark.title || preview?.title || bookmark.shared_text;
+    const stored = bookmark.title?.trim();
+    const placeholder = stored === cleanHost || /^(?:Instagram Reel|X Post|YouTube Video|Saved Bookmark)$/i.test(stored || '');
+    const raw = (!placeholder && stored) || preview?.title || bookmark.shared_text || stored;
     const cleaned = cleanCaption(raw);
     if (cleaned && !isUrl(cleaned)) return cleaned.slice(0, 90);
     switch (bookmark.platform) {
@@ -149,31 +121,26 @@ const BookmarkCardInner: React.FC<BookmarkCardProps> = ({ bookmark, onClick, onT
     <div
       ref={cardRef}
       onClick={() => onClick(bookmark)}
-      className="group flex flex-col bg-card/60 hover:bg-card/90 active:scale-[0.985] transition-all duration-150 cursor-pointer mb-3 select-none rounded-[16px] border border-border/80 shadow-2xs p-2 overflow-hidden"
+      className="group flex flex-col bg-card/60 hover:bg-card/90 active:scale-[0.985] transition-[background-color,transform] duration-150 motion-reduce:transition-none motion-reduce:active:scale-100 cursor-pointer mb-3 select-none rounded-[16px] border border-border/80 shadow-2xs p-2 overflow-hidden"
       style={{ contain: 'layout paint' }}
     >
       {/* Editorial Cover Image Container */}
       <div className={`relative w-full ${aspectClass} rounded-[10px] bg-muted/40 overflow-hidden flex items-center justify-center border border-border/40`}>
-        {activeImageUrl ? (
+        {imageUrl ? (
           <>
             <img
-              src={activeImageUrl}
+              src={imageUrl}
               alt={displayTitle || 'Bookmark preview'}
               loading="lazy"
               decoding="async"
               referrerPolicy="no-referrer"
-              crossOrigin="anonymous"
-              onError={() => setImageError(true)}
-              className="w-full h-full object-cover object-center transition-transform duration-200 group-hover:scale-[1.02]"
+              onError={onImageError}
+              className="w-full h-full object-cover object-center"
             />
             <div className="pointer-events-none absolute inset-x-0 top-0 h-14 bg-gradient-to-b from-black/35 via-black/10 to-transparent" />
           </>
-        ) : !storedCoverUrl && !preview && isNearViewport ? (
-          <div className="w-full h-full flex flex-col items-center justify-center p-3 text-center bg-muted/30 relative">
-            <PlatformBadge platform={bookmark.platform} showLabel={false} className="opacity-40 mb-1" />
-            <div className="w-2/3 h-2.5 bg-muted rounded mb-1.5" />
-            <div className="w-1/2 h-2 bg-muted/60 rounded" />
-          </div>
+        ) : loading ? (
+          <Skeleton variant="rectangular" className="absolute inset-0 motion-reduce:animate-none" aria-hidden="true" />
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center p-3 text-center bg-muted/20 relative">
             <PlatformBadge platform={bookmark.platform} showLabel={false} className="opacity-70 mb-1.5" />
@@ -198,36 +165,15 @@ const BookmarkCardInner: React.FC<BookmarkCardProps> = ({ bookmark, onClick, onT
           </div>
         )}
 
-        {/* Clear AI working status badge */}
-        {(bookmark.ai_status === 'pending' || bookmark.ai_status === 'processing') && (
-          <div className="absolute bottom-2 left-2 bg-background/95 backdrop-blur-md px-2 py-0.5 rounded-full text-[10px] font-mono text-foreground border border-border flex items-center gap-1.5 shadow-md">
-            <Loader2 className="w-3 h-3 animate-spin text-foreground" />
-            <span className="font-medium tracking-tight">AI Working...</span>
-          </div>
-        )}
-        {bookmark.ai_status === 'failed' && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              api.bookmarks.reprocess(bookmark.id).catch(() => {});
-            }}
-            title="Retry AI"
-            className="absolute bottom-2 left-2 bg-background/90 backdrop-blur-xs px-2 py-0.5 rounded-full text-[10px] font-mono text-muted-foreground border border-border flex items-center gap-1.5 shadow-2xs cursor-pointer hover:text-foreground"
-          >
-            <AlertCircle className="w-2.5 h-2.5" />
-            <span>Retry AI</span>
-          </button>
-        )}
       </div>
 
       {/* Editorial Typography & Metadata with Enhanced Readability */}
       <div className="pt-2 px-1 pb-0.5 flex flex-col flex-grow">
         {/* Category label / AI Working badge */}
-        {bookmark.ai_status === 'pending' || bookmark.ai_status === 'processing' ? (
+        {processing ? (
           <div className="flex items-center gap-1.5 mb-1 text-[10.5px] font-mono text-foreground/80">
-            <Loader2 className="w-3 h-3 animate-spin text-foreground" />
-            <span className="uppercase tracking-wider font-medium text-[10px]">AI Categorizing...</span>
+            <Loader2 className="w-3 h-3 animate-spin motion-reduce:animate-none text-foreground" />
+            <span className="uppercase tracking-wider font-medium text-[10px]">Preparing preview</span>
           </div>
         ) : bookmark.category && bookmark.category !== 'Other' ? (
           <span className="text-[10.5px] font-mono tracking-wider uppercase text-muted-foreground/90 font-medium mb-1">
@@ -236,18 +182,25 @@ const BookmarkCardInner: React.FC<BookmarkCardProps> = ({ bookmark, onClick, onT
         ) : null}
 
         {/* Bookmark Title: High contrast, prominent font-semibold, comfortable line height */}
-        <h3 className="text-[14px] sm:text-[15px] font-semibold text-foreground line-clamp-2 leading-[1.3] tracking-tight">
-          {displayTitle}
+        <h3 className="text-[14px] sm:text-[15px] font-semibold text-foreground leading-[1.35] tracking-tight">
+          <button type="button" className="block w-full text-left line-clamp-2 rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2"
+            onClick={(event) => { event.stopPropagation(); onClick(bookmark); }}>
+            {displayTitle}
+          </button>
         </h3>
+        {bookmark.ai_status === 'failed' && (
+          <button type="button" disabled={retrying}
+            onClick={(event) => { event.stopPropagation(); void retryPreview(); }}
+            className="min-h-11 self-start flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50">
+            <AlertCircle className="size-3" aria-hidden="true" />
+            {retrying ? 'Refreshing…' : 'Retry preview'}
+          </button>
+        )}
 
         {/* Short description: comfortable reading size, balanced contrast */}
         {displaySummary ? (
           <p className="text-[12.5px] text-muted-foreground font-normal line-clamp-2 leading-relaxed mt-1">
             {displaySummary}
-          </p>
-        ) : (bookmark.ai_status === 'pending' || bookmark.ai_status === 'processing') ? (
-          <p className="text-[11.5px] text-muted-foreground/60 italic font-normal line-clamp-1 mt-1 flex items-center gap-1">
-            Generating summary & category...
           </p>
         ) : null}
 
@@ -260,17 +213,4 @@ const BookmarkCardInner: React.FC<BookmarkCardProps> = ({ bookmark, onClick, onT
   );
 };
 
-// React.memo to eliminate redundant card re-renders during fast scrolling
-export const BookmarkCard = React.memo(BookmarkCardInner, (prev, next) => {
-  return (
-    prev.bookmark.id === next.bookmark.id &&
-    prev.bookmark.is_favorite === next.bookmark.is_favorite &&
-    prev.bookmark.ai_status === next.bookmark.ai_status &&
-    prev.bookmark.title === next.bookmark.title &&
-    prev.bookmark.summary === next.bookmark.summary &&
-    prev.bookmark.description === next.bookmark.description &&
-    prev.bookmark.category === next.bookmark.category &&
-    prev.bookmark.cover_storage_path === next.bookmark.cover_storage_path &&
-    prev.bookmark.thumbnail_url === next.bookmark.thumbnail_url
-  );
-});
+export const BookmarkCard = React.memo(BookmarkCardInner);

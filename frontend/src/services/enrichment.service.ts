@@ -17,6 +17,8 @@ export class EnrichmentService {
     sharedText?: string | null,
     force: boolean = false
   ): Promise<EnrichmentResponse> {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8000);
     try {
       const baseUrl = getApiBaseUrl();
       const res = await fetch(`${baseUrl}/api/bookmarks/${bookmarkId}/enrich`, {
@@ -26,7 +28,7 @@ export class EnrichmentService {
           Authorization: `Bearer ${token}`
         },
         body: JSON.stringify({ sharedText, force }),
-        signal: AbortSignal.timeout(8000)
+        signal: controller.signal
       });
 
       const json = await res.json().catch(() => ({}));
@@ -37,6 +39,8 @@ export class EnrichmentService {
     } catch (err: any) {
       console.warn('AI enrichment trigger error:', err?.message || err);
       return { success: false, error: err?.message || 'Network error' };
+    } finally {
+      clearTimeout(timeout);
     }
   }
 }

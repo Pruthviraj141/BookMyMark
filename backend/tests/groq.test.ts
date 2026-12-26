@@ -4,6 +4,19 @@ import { GroqClassifierService } from '../src/services/groq-classifier.service.j
 import { env } from '../src/config/env.js';
 
 describe('Groq AI Provider & Schema Validation', () => {
+  it('skips Groq for URL-only bookmarks and exposes missing credentials for descriptive bookmarks', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+    try {
+      const result = await GroqClassifierService.classify({ sharedText: 'https://example.com' }, ['test-key']);
+      expect(result.insufficient_content).toBe(true);
+      await expect(GroqClassifierService.classify({ title: 'A guide to composting' }, []))
+        .rejects.toThrow('Groq is not configured');
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
   it('validates structured AI output schema correctly', () => {
     const validData = {
       category: 'Knowledge',

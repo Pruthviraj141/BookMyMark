@@ -11,29 +11,40 @@ interface ThemeContextType {
 const THEME_STORAGE_KEY = 'savr_app_theme';
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
+const isThemeMode = (mode: string | null): mode is ThemeMode =>
+  mode === 'light' || mode === 'dark' || mode === 'system';
 
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const [systemDark, setSystemDark] = useState(() =>
+    typeof window === 'undefined' || !window.matchMedia('(prefers-color-scheme: light)').matches
+  );
   const [theme, setThemeState] = useState<ThemeMode>(() => {
     if (typeof window !== 'undefined') {
       const p = new URLSearchParams(window.location.search).get('theme');
-      if (p === 'light' || p === 'dark') return p;
+      if (isThemeMode(p)) return p;
       const localVal = localStorage.getItem(THEME_STORAGE_KEY);
-      if (localVal === 'light' || localVal === 'dark') return localVal;
+      if (isThemeMode(localVal)) return localVal;
     }
-    return 'dark';
+    return 'system';
   });
 
-  // Load persisted theme on mount (strictly 'light' | 'dark')
+  useEffect(() => {
+    const scheme = window.matchMedia('(prefers-color-scheme: light)');
+    const onChange = () => setSystemDark(!scheme.matches);
+    scheme.addEventListener('change', onChange);
+    return () => scheme.removeEventListener('change', onChange);
+  }, []);
+
   useEffect(() => {
     async function loadTheme() {
       const p = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('theme') : null;
-      if (p === 'light' || p === 'dark') {
+      if (isThemeMode(p)) {
         setThemeState(p);
         return;
       }
       try {
         const { value } = await Preferences.get({ key: THEME_STORAGE_KEY });
-        if (value === 'light' || value === 'dark') {
+        if (isThemeMode(value)) {
           setThemeState(value);
           return;
         }
@@ -41,21 +52,16 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         // Fallback to localStorage
       }
       const localVal = localStorage.getItem(THEME_STORAGE_KEY);
-      if (localVal === 'light' || localVal === 'dark') {
+      if (isThemeMode(localVal)) {
         setThemeState(localVal);
         return;
       }
-      // Check prefers-color-scheme initial default
-      if (typeof window !== 'undefined' && window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) {
-        setThemeState('light');
-      } else {
-        setThemeState('dark');
-      }
+      setThemeState('system');
     }
     loadTheme();
   }, []);
 
-  const isDark = theme === 'dark';
+  const isDark = theme === 'system' ? systemDark : theme === 'dark';
 
   // Apply dark class to documentElement and update status bar meta tag
   useEffect(() => {

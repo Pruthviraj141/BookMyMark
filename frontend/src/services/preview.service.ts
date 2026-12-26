@@ -13,13 +13,14 @@ interface StoredPreviewEntry {
   expiresAt: number;
 }
 
-const PREVIEW_STORAGE_KEY = 'savr_preview_cache_v1';
+const PREVIEW_STORAGE_KEY = 'savr_preview_cache_v2';
 const MAX_PERSISTED_PREVIEWS = 150;
-const TTL_WITH_IMAGE_MS = 24 * 60 * 60 * 1000; // 24 hours
-const TTL_NO_IMAGE_MS = 2 * 60 * 60 * 1000; // 2 hours
+const TTL_WITH_IMAGE_MS = 30 * 60 * 1000;
+const TTL_NO_IMAGE_MS = 2 * 60 * 1000;
 
 // In-memory cache for the current session
-const sessionPreviewCache = new Map<string, LinkPreviewData>();
+const sessionPreviewCache = new Map<string, StoredPreviewEntry>();
+const pendingPreviews = new Map<string, Promise<LinkPreviewData | null>>();
 let persistedLoaded = false;
 
 function hydratePersistedPreviews(): void {
@@ -32,7 +33,7 @@ function hydratePersistedPreviews(): void {
     const now = Date.now();
     for (const [url, entry] of Object.entries(parsed)) {
       if (entry && entry.expiresAt > now && entry.data) {
-        sessionPreviewCache.set(url, entry.data);
+        sessionPreviewCache.set(url, entry);
       }
     }
   } catch {
@@ -40,7 +41,7 @@ function hydratePersistedPreviews(): void {
   }
 }
 
-function savePersistedPreview(url: string, data: LinkPreviewData): void {
+function savePersistedPreview(url: string, entry: StoredPreviewEntry): void {
   if (typeof localStorage === 'undefined') return;
   try {
     const raw = localStorage.getItem(PREVIEW_STORAGE_KEY);
@@ -54,10 +55,8 @@ function savePersistedPreview(url: string, data: LinkPreviewData): void {
       }
     }
 
-    current[url] = {
-      data,
-      expiresAt: now + (data.imageUrl ? TTL_WITH_IMAGE_MS : TTL_NO_IMAGE_MS)
-    };
+    delete current[url];
+    current[url] = entry;
 
     const keys = Object.keys(current);
     if (keys.length > MAX_PERSISTED_PREVIEWS) {
@@ -152,9 +151,9 @@ export class PreviewService {
     hydratePersistedPreviews();
 
     // 1. Session & persisted cache check
-    if (sessionPreviewCache.has(url)) {
-      return sessionPreviewCache.get(url)!;
-    }
+    const cached = sessionPreviewCache.get(url);
+    if (cached && cached.expiresAt > Date.now()) return cached.data;
+    sessionPreviewCache.delete(url);
 
     // 2. Client-side YouTube recognition (Instant, 0 Worker calls)
     const ytVideoId = extractYouTubeVideoId(url);
@@ -165,38 +164,47 @@ export class PreviewService {
         description: null,
         imageUrl: `https://i.ytimg.com/vi/${ytVideoId}/hqdefault.jpg`
       };
-      sessionPreviewCache.set(url, ytPreview);
       return ytPreview;
     }
 
-    // 3. Worker metadata extraction (GET /api/link-preview)
+    const pending = pendingPreviews.get(url);
+    if (pending) return pending;
+
+    const request = this.fetchPreview(url).finally(() => pendingPreviews.delete(url));
+    pendingPreviews.set(url, request);
+    return request;
+  }
+
+  private static async fetchPreview(url: string): Promise<LinkPreviewData | null> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9500);
     try {
-      const baseUrl = getApiBaseUrl();
-      const res = await fetch(`${baseUrl}/api/link-preview?url=${encodeURIComponent(url)}`, {
+      const res = await fetch(getApiBaseUrl() + '/api/link-preview?url=' + encodeURIComponent(url), {
         headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(5000)
+        signal: controller.signal
       });
+      if (!res.ok) return null;
+      const { success, data } = await res.json();
+      if (!success || !data) return null;
 
-      if (!res.ok) {
-        return null;
+      const preview: LinkPreviewData = {
+        platform: data.platform || 'website',
+        title: typeof data.title === 'string' ? data.title : null,
+        description: typeof data.description === 'string' ? data.description : null,
+        imageUrl: typeof data.imageUrl === 'string' && /^https?:\/\//i.test(data.imageUrl) ? data.imageUrl : null
+      };
+      const entry = { data: preview, expiresAt: Date.now() + (preview.imageUrl ? TTL_WITH_IMAGE_MS : TTL_NO_IMAGE_MS) };
+      sessionPreviewCache.set(url, entry);
+      if (sessionPreviewCache.size > MAX_PERSISTED_PREVIEWS) {
+        const oldest = sessionPreviewCache.keys().next().value;
+        if (oldest) sessionPreviewCache.delete(oldest);
       }
-
-      const json = await res.json();
-      if (json && json.success && json.data) {
-        const previewData: LinkPreviewData = {
-          platform: json.data.platform || 'website',
-          title: json.data.title || null,
-          description: json.data.description || null,
-          imageUrl: json.data.imageUrl || null
-        };
-        sessionPreviewCache.set(url, previewData);
-        savePersistedPreview(url, previewData);
-        return previewData;
-      }
+      savePersistedPreview(url, entry);
+      return preview;
     } catch {
-      // Return null on network or timeout failure
+      return null;
+    } finally {
+      clearTimeout(timer);
     }
-
-    return null;
   }
 }

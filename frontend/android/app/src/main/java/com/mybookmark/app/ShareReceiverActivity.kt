@@ -86,13 +86,14 @@ class ShareReceiverActivity : AppCompatActivity() {
     }
 
     private fun detectPlatform(url: String): String {
-        val l = url.lowercase()
+        val host = android.net.Uri.parse(url).host?.lowercase().orEmpty()
+        fun matches(domain: String): Boolean = host == domain || host.endsWith(".$domain")
         return when {
-            l.contains("instagram.com") -> "instagram"
-            l.contains("twitter.com") || l.contains("x.com") -> "x"
-            l.contains("youtube.com") || l.contains("youtu.be") -> "youtube"
-            l.contains("tiktok.com") -> "tiktok"
-            l.contains("reddit.com") -> "reddit"
+            matches("instagram.com") || matches("instagr.am") -> "instagram"
+            matches("twitter.com") || matches("x.com") || matches("t.co") -> "x"
+            matches("youtube.com") || matches("youtu.be") -> "youtube"
+            matches("tiktok.com") -> "tiktok"
+            matches("reddit.com") || matches("redd.it") -> "reddit"
             else -> "website"
         }
     }
@@ -140,11 +141,12 @@ class ShareReceiverActivity : AppCompatActivity() {
         val supabaseKey = prefs.getString(NativeBridgePlugin.KEY_SUPABASE_ANON_KEY, null) ?: "sb_publishable_MDcmJ8a_EDsUpca-e-wcNA_sCOLllzt"
         val workerUrl = prefs.getString(NativeBridgePlugin.KEY_API_BASE_URL, null) ?: "https://savr-api.markyourday.workers.dev"
 
-        // 1. Show instant toast immediately on main thread (0ms delay)
-        Toast.makeText(applicationContext, "Saved to BookMyMark ✓", Toast.LENGTH_SHORT).show()
-
-        // 2. Always persist to pending_shares immediately on device
-        enqueuePendingShare(url, sharedText)
+        if (!enqueuePendingShare(url, sharedText)) {
+            Toast.makeText(applicationContext, "Couldn't save this link. Try sharing it again.", Toast.LENGTH_SHORT).show()
+            finish()
+            return
+        }
+        Toast.makeText(applicationContext, "Saved on this device", Toast.LENGTH_SHORT).show()
 
         // If not logged in, preserve share in offline queue and launch MainActivity
         if (token.isNullOrBlank()) {
@@ -257,7 +259,12 @@ class ShareReceiverActivity : AppCompatActivity() {
                         writer.write(enrichPayload.toString())
                         writer.flush()
                     }
-                    enrichConn.responseCode // Trigger execution
+                    try {
+                        val response = enrichConn.responseCode
+                        if (response < 400) enrichConn.inputStream?.close() else enrichConn.errorStream?.close()
+                    } finally {
+                        enrichConn.disconnect()
+                    }
                 } catch (_: Exception) {
                     // Background AI trigger failure is non-blocking
                 }
@@ -265,10 +272,10 @@ class ShareReceiverActivity : AppCompatActivity() {
         }
     }
 
-    private fun enqueuePendingShare(url: String, sharedText: String) {
+    private fun enqueuePendingShare(url: String, sharedText: String): Boolean {
         val prefs = NativeBridgePlugin.getPrefs(this)
         val raw = prefs.getString(NativeBridgePlugin.KEY_PENDING_SHARES, "[]")
-        try {
+        return try {
             val jsonArray = JSONArray(raw)
             val newItem = JSONObject().apply {
                 put("url", url)
@@ -277,6 +284,9 @@ class ShareReceiverActivity : AppCompatActivity() {
             }
             jsonArray.put(newItem)
             prefs.edit().putString(NativeBridgePlugin.KEY_PENDING_SHARES, jsonArray.toString()).apply()
-        } catch (_: Exception) {}
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 }

@@ -1,5 +1,5 @@
 import React from 'react';
-import { MessageSquare, Video, Globe } from 'lucide-react';
+import { Video, Globe } from 'lucide-react';
 import type { Platform } from '../types/index.js';
 
 interface PlatformBadgeProps {

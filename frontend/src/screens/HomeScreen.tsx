@@ -37,7 +37,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   onOpenFavorites
 }) => {
   const { user, logout } = useAuth();
-  const { theme, setTheme } = useTheme();
+  const { isDark, setTheme } = useTheme();
   const { toast } = useToast();
   const [bookmarks, setBookmarks] = useState<Bookmark[]>([]);
   const [loading, setLoading] = useState(true);
@@ -47,6 +47,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
   const [isLogoutDialogOpen, setIsLogoutDialogOpen] = useState(false);
+  const requestId = React.useRef(0);
+  const shareSync = React.useRef<Promise<void> | null>(null);
 
   // Initialize available platforms from local cache
   useEffect(() => {
@@ -58,52 +60,51 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         if (b.platform) set.add(b.platform);
       });
       setAvailablePlatforms(set);
+      setBookmarks(cached.slice(0, 50));
+      setLoading(false);
     }
   }, [user?.id]);
 
   const fetchBookmarks = useCallback(async () => {
+    if (!user?.id) return;
+    const request = ++requestId.current;
     setError(null);
     try {
-      // 1. Process pending native shares if any
-      const pendingShares = await NativeSessionBridge.getPendingShares();
-      if (pendingShares.length > 0) {
-        for (const item of pendingShares) {
-          if (item.url) {
-            await api.bookmarks.create({
-              url: item.url,
-              sharedText: item.sharedText
-            }).catch(() => {});
+      if (!shareSync.current) {
+        shareSync.current = (async () => {
+          const pending = await NativeSessionBridge.getPendingShares();
+          if (!pending.length) return;
+          for (const item of pending) {
+            if (item.url) await api.bookmarks.create({ url: item.url, sharedText: item.sharedText });
           }
-        }
-        await NativeSessionBridge.clearPendingShares();
+          await NativeSessionBridge.clearPendingShares();
+        })().finally(() => { shareSync.current = null; });
       }
-
-      // 2. Fetch fresh bookmarks
-      const activePlatformFilter = ALL_PLATFORMS.find((p) => p.id === selectedPlatform)?.platform;
-      const res = await api.bookmarks.list({
-        platform: activePlatformFilter,
-        limit: 50
-      });
-      setBookmarks(res.bookmarks);
-
-      // Accumulate existing platforms
-      setAvailablePlatforms((prev) => {
-        const next = new Set(prev);
-        res.bookmarks.forEach((b) => {
-          if (b.platform) next.add(b.platform);
-        });
+      await shareSync.current.catch(() => {});
+      const activePlatform = ALL_PLATFORMS.find((platform) => platform.id === selectedPlatform)?.platform;
+      const { bookmarks: fetched } = await api.bookmarks.list({ platform: activePlatform, limit: 50 });
+      if (request !== requestId.current) return;
+      setBookmarks(fetched);
+      setAvailablePlatforms((previous) => {
+        const next = new Set(previous);
+        fetched.forEach((bookmark) => { if (bookmark.platform) next.add(bookmark.platform); });
         return next;
       });
-    } catch (err: any) {
-      setError(err.message || 'Failed to load bookmarks');
+    } catch (error) {
+      if (request === requestId.current) {
+        setError(error instanceof Error ? error.message : 'Failed to load bookmarks');
+      }
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      if (request === requestId.current) {
+        setLoading(false);
+        setRefreshing(false);
+      }
     }
-  }, [selectedPlatform]);
+  }, [selectedPlatform, user?.id]);
 
   useEffect(() => {
-    fetchBookmarks();
+    void fetchBookmarks();
+    return () => { requestId.current++; };
   }, [fetchBookmarks]);
 
   const handleRefresh = async () => {
@@ -129,9 +130,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         (payload) => {
           if (payload.eventType === 'UPDATE') {
             const updated = payload.new as Bookmark;
-            setBookmarks((prev) =>
-              prev.map((b) => (b.id === updated.id ? { ...b, ...updated } : b))
-            );
+            bookmarkEvents.emit('updated', updated);
             LocalDbService.upsertBookmark(user.id, updated);
           } else if (payload.eventType === 'INSERT') {
             const created = payload.new as Bookmark;
@@ -254,7 +253,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
 
   // Direct toggle between light and dark (no toast message, no system theme)
   const handleToggleTheme = async () => {
-    const nextTheme = theme === 'light' ? 'dark' : 'light';
+    const nextTheme = isDark ? 'light' : 'dark';
     await setTheme(nextTheme);
   };
 
@@ -322,10 +321,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               type="button"
               onClick={handleToggleTheme}
               className="p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted border border-border/80 transition-colors cursor-pointer active:scale-95"
-              title={`Theme: ${theme === 'dark' ? 'Dark' : 'Light'}. Tap to switch`}
+              title={`Theme: ${isDark ? 'Dark' : 'Light'}. Tap to switch`}
               aria-label="Toggle Theme"
             >
-              {theme === 'light' ? (
+              {!isDark ? (
                 <Sun className="w-4 h-4 text-foreground" />
               ) : (
                 <Moon className="w-4 h-4 text-foreground" />
@@ -371,16 +370,20 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               <div className="w-12 h-12 rounded-xl bg-card border border-border flex items-center justify-center mb-3 text-foreground">
                 <BookmarkPlus className="w-5 h-5 stroke-[1.5]" />
               </div>
-              <h3 className="text-sm font-medium text-foreground mb-1">Your library is empty</h3>
+              <h3 className="text-base font-semibold text-foreground mb-1">
+                {error ? 'Library unavailable' : selectedPlatform === 'all' ? 'Save your first link' : 'No bookmarks in this filter'}
+              </h3>
               <p className="text-xs text-muted-foreground mb-5 leading-relaxed">
-                Share any Reel, post, video, or link with BookMyMark using Android's share menu.
+                {error ? 'Check your connection and try again.'
+                  : selectedPlatform === 'all' ? "Share a link to BookMyMark from Android's share menu, or paste it here."
+                  : 'Switch to All to see the rest of your library.'}
               </p>
               <button
                 type="button"
-                onClick={onOpenAddModal}
-                className="px-4 py-2 rounded-lg bg-foreground hover:opacity-90 text-xs font-medium text-background transition-transform active:scale-95 cursor-pointer"
+                onClick={error ? handleRefresh : selectedPlatform === 'all' ? onOpenAddModal : () => setSelectedPlatform('all')}
+                className="min-h-11 px-4 rounded-lg bg-foreground hover:opacity-90 text-xs font-medium text-background transition-transform active:scale-95 cursor-pointer"
               >
-                Add Link Manually
+                {error ? "Try again" : selectedPlatform === "all" ? "Add a link" : "Show all bookmarks"}
               </button>
             </div>
           ) : (

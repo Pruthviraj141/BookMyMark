@@ -122,7 +122,8 @@ export const api = {
     reprocess: async (id: string): Promise<{ success: boolean }> => {
       const { token } = await getCurrentSession();
       const res = await EnrichmentService.triggerEnrichment(id, token, undefined, true);
-      return { success: res.success };
+      if (!res.success) throw new Error(res.error || "Could not refresh bookmark details");
+      return { success: true };
     },
 
     // 8. Categories directly from Supabase

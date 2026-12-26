@@ -17,6 +17,54 @@ export class ExtractorService {
   private static BROWSER_UA =
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
+  private static async fetchPublicHtml(
+    initialUrl: string,
+    signal: AbortSignal,
+    allowUrl = isSafePublicUrl
+  ): Promise<{ html: string; url: string } | null> {
+    let url = initialUrl;
+    for (let redirects = 0; redirects <= 3; redirects++) {
+      if (!isSafePublicUrl(url) || !allowUrl(url)) return null;
+      const parsedUrl = new URL(url);
+      if (parsedUrl.username || parsedUrl.password || parsedUrl.hostname.startsWith('[')) return null;
+      const response = await fetch(url, {
+        redirect: 'manual',
+        headers: { Accept: 'text/html' },
+        signal
+      });
+      if ([301, 302, 303, 307, 308].includes(response.status)) {
+        await response.body?.cancel();
+        const location = response.headers.get('location');
+        if (!location) return null;
+        url = new URL(location, url).href;
+        continue;
+      }
+      const type = response.headers.get('content-type');
+      if (!response.ok || !response.body || (type && !/text\/html|application\/xhtml\+xml/i.test(type))) {
+        await response.body?.cancel();
+        return null;
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      const chunks: string[] = [];
+      const maxBytes = 2 * 1024 * 1024;
+      let remaining = maxBytes;
+      try {
+        while (remaining > 0) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          chunks.push(decoder.decode(value.subarray(0, remaining), { stream: true }));
+          remaining -= value.byteLength;
+        }
+      } finally {
+        await reader.cancel().catch(() => {});
+      }
+      chunks.push(decoder.decode());
+      return { html: chunks.join(''), url };
+    }
+    return null;
+  }
+
   /**
    * Main entry point to extract metadata & best cover image
    */
@@ -139,10 +187,10 @@ export class ExtractorService {
       sharedText ? `Shared Note: ${sharedText}` : null
     ].filter(Boolean);
 
-    const fullExtractedText = textParts.join('\n\n') || (title ? `${title} (YouTube)` : 'YouTube Video');
+    const fullExtractedText = textParts.join('\n\n') || null;
 
     return {
-      title: title || 'YouTube Video',
+      title,
       description: description || sharedText || null,
       thumbnail_url: thumbnailUrl,
       cover_source: 'youtube_oembed',
@@ -153,204 +201,93 @@ export class ExtractorService {
     };
   }
 
-  /**
-   * Resolves Instagram Posts and Reels via redirect resolution, official embed page, OpenGraph & oEmbed
-   */
+  /** Resolve public Instagram pages first, then their matching public embed. */
   private static async resolveInstagram(
     url: string,
     sharedText?: string | null
-  ): Promise<EnrichedMetadata | null> {
-    let resolvedUrl = url;
-    if (/\/share\//i.test(url) && isSafePublicUrl(url)) {
+  ): Promise<EnrichedMetadata> {
+    const deadline = Date.now() + 7500;
+    const instagramOnly = (candidate: string) => {
+      const host = new URL(candidate).hostname;
+      return host === 'instagram.com' || host.endsWith('.instagram.com')
+        || host === 'instagr.am' || host === 'www.instagr.am';
+    };
+    const itemPath = (candidate: string) => {
+      const match = new URL(candidate).pathname.match(/^\/(reels?|p|tv)\/([a-z0-9_-]+)(?:\/|$)/i);
+      return match ? '/' + (match[1].toLowerCase() === 'reels' ? 'reel' : match[1].toLowerCase()) + '/' + match[2] + '/' : null;
+    };
+    const fetchPage = async (candidate: string) => {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return null;
+      return this.fetchPublicHtml(candidate, AbortSignal.timeout(Math.min(4000, remaining)), instagramOnly).catch(() => null);
+    };
+    const clean = (text?: string | null) => {
+      const value = text?.replace(/\s+/g, ' ').trim();
+      return value && !/^(?:instagram|log in|login|sign up|page not found|content unavailable)(?:[.!]?| \| Instagram)$/i.test(value)
+        ? value.slice(0, 1000) : null;
+    };
+    const media = (candidate?: string | null) => {
+      if (!candidate) return null;
       try {
-        const redirRes = await fetch(url, {
-          headers: {
-            'User-Agent': this.BROWSER_UA,
-            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-          },
-          redirect: 'follow',
-          signal: AbortSignal.timeout(4000)
-        });
-        if (redirRes.url && isSafePublicUrl(redirRes.url)) {
-          resolvedUrl = redirRes.url;
-        }
+        const image = new URL(candidate, 'https://www.instagram.com/');
+        if (image.protocol !== 'https:' || image.username || image.password) return null;
+        if (!/(^|\.)(cdninstagram\.com|fbcdn\.net)$/i.test(image.hostname)) return null;
+        if (/\/(?:rsrc\.php|favicon)|profile_pic/i.test(image.pathname)) return null;
+        return image.href;
       } catch {
-        // Continue with original URL
+        return null;
       }
-    }
+    };
 
-    const match = resolvedUrl.match(/\/(reel|reels|p|tv)\/([a-zA-Z0-9_-]+)/i);
-    const shortcode = match ? match[2] : null;
-
+    let path = itemPath(url);
+    const direct = await fetchPage(path ? 'https://www.instagram.com' + path : url);
+    path ??= direct ? itemPath(direct.url) : null;
     let title: string | null = null;
     let description: string | null = null;
     let thumbnailUrl: string | null = null;
+    let coverSource: string | null = null;
     let author: string | null = null;
-    const hashtags: string[] = [];
 
-    // 1. Extract any hashtags and context from incoming sharedText
-    if (sharedText && typeof sharedText === 'string') {
-      const tagsInShared = sharedText.match(/#([a-zA-Z0-9_]+)/g);
-      if (tagsInShared) {
-        tagsInShared.forEach((t) => hashtags.push(t.replace(/^#/, '')));
+    const readPublicPage = (page: { html: string; url: string } | null, embedded: boolean) => {
+      if (!page || !itemPath(page.url)) return;
+      const $ = cheerio.load(page.html);
+      const meta = (key: string) =>
+        $('meta[property="' + key + '"], meta[name="' + key + '"]').first().attr('content');
+      const caption = embedded ? $('.Caption, [class*="Caption"]').first().text() : null;
+      const ogTitle = clean(meta('og:title'));
+      const embeddedImage = embedded
+        ? $('img.EmbeddedMediaImage, img[class*="EmbeddedMediaImage"]').first()
+        : null;
+      const image = [
+        embeddedImage?.attr('src'), embeddedImage?.attr('data-src'),
+        meta('og:image:secure_url'), meta('og:image'), meta('twitter:image')
+      ].map(media).find(Boolean);
+      if (!thumbnailUrl && image) {
+        thumbnailUrl = image;
+        coverSource = embedded ? 'instagram_embed' : 'instagram_opengraph';
       }
-      const cleanShared = sharedText.replace(/https?:\/\/[^\s]+/gi, '').trim();
-      if (cleanShared.length > 5) {
-        description = cleanShared;
-        title = cleanShared.slice(0, 100);
-      }
+      description ??= clean(caption) || clean(meta('og:description')) || clean(meta('twitter:description'));
+      title ??= clean(caption)?.slice(0, 100) || ogTitle;
+      author ??= clean($('.UsernameText').first().text()) || ogTitle?.match(/@([\w.]+)/)?.[1] || null;
+    };
+
+    readPublicPage(direct, false);
+    if (path && (!thumbnailUrl || !description)) {
+      readPublicPage(await fetchPage('https://www.instagram.com' + path + 'embed/captioned/'), true);
     }
 
-    if (shortcode) {
-      // 2. Method A: Instagram Embed endpoints (captioned + plain fallback)
-      const embedUrls = [
-        `https://www.instagram.com/reel/${shortcode}/embed/captioned/`,
-        `https://www.instagram.com/reel/${shortcode}/embed/`,
-        `https://www.instagram.com/p/${shortcode}/embed/captioned/`
-      ];
-
-      for (const embedUrl of embedUrls) {
-        if (thumbnailUrl && description) break;
-        try {
-          const res = await fetch(embedUrl, {
-            headers: {
-              'User-Agent': this.BROWSER_UA,
-              Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-              'Accept-Language': 'en-US,en;q=0.9'
-            },
-            signal: AbortSignal.timeout(4000)
-          });
-
-          if (res.ok) {
-            const html = await res.text();
-            const $ = cheerio.load(html);
-
-            // Thumbnail extraction
-            if (!thumbnailUrl) {
-              const img = $('img.EmbeddedMediaImage').attr('src') || $('img[class*="EmbeddedMediaImage"]').attr('src');
-              if (img && isValidHttpUrl(img) && !img.includes('rsrc.php')) {
-                thumbnailUrl = img;
-              } else {
-                const matchImg =
-                  html.match(/class=["\x27]EmbeddedMediaImage["\x27][^>]*src=["\x27]([^"\x27]+)["\x27]/i) ||
-                  html.match(/"(?:display_url|thumbnail_src|image_src)":"(https:\/\/[^"\\]+(?:cdninstagram|fbcdn)[^"\\]+)"/i);
-                if (matchImg && matchImg[1]) {
-                  const cleaned = matchImg[1].replace(/\\\//g, '/').replace(/\\u0026/g, '&').replace(/&amp;/g, '&');
-                  if (isValidHttpUrl(cleaned) && !cleaned.includes('rsrc.php')) {
-                    thumbnailUrl = cleaned;
-                  }
-                }
-              }
-            }
-
-            // Caption extraction
-            if (!description) {
-              const caption = $('.Caption').text().trim() || $('div[class*="Caption"]').text().trim();
-              if (caption) {
-                description = caption;
-                title = caption.slice(0, 100);
-                const captionTags = caption.match(/#([a-zA-Z0-9_]+)/g);
-                if (captionTags) {
-                  captionTags.forEach((t) => hashtags.push(t.replace(/^#/, '')));
-                }
-              }
-            }
-
-            // Author extraction
-            if (!author) {
-              const authorEl = $('header .UsernameText').first().text().trim() || $('a[class*="Username"]').first().text().trim();
-              if (authorEl) {
-                author = authorEl.replace(/^@/, '');
-              }
-            }
-          }
-        } catch {}
-      }
-
-      // 3. Method B: OpenGraph on canonical Reel URL with crawler User-Agent
-      if (!thumbnailUrl || !description) {
-        try {
-          const reelUrl = `https://www.instagram.com/reel/${shortcode}/`;
-          const ogRes = await fetch(reelUrl, {
-            headers: {
-              'User-Agent': 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)',
-              Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8'
-            },
-            signal: AbortSignal.timeout(4000)
-          });
-
-          if (ogRes.ok) {
-            const ogHtml = await ogRes.text();
-            const $ = cheerio.load(ogHtml);
-
-            if (!thumbnailUrl) {
-              const ogImg = $('meta[property="og:image"]').attr('content') || $('meta[name="twitter:image"]').attr('content');
-              if (ogImg && isValidHttpUrl(ogImg) && !ogImg.includes('rsrc.php')) {
-                thumbnailUrl = ogImg;
-              }
-            }
-
-            if (!description) {
-              const ogDesc = $('meta[property="og:description"]').attr('content') || $('meta[name="description"]').attr('content');
-              if (ogDesc && ogDesc.trim().length > 0) {
-                description = ogDesc.trim();
-                title = ogDesc.trim().slice(0, 100);
-                const ogTags = ogDesc.match(/#([a-zA-Z0-9_]+)/g);
-                if (ogTags) {
-                  ogTags.forEach((t) => hashtags.push(t.replace(/^#/, '')));
-                }
-              }
-            }
-
-            if (!author) {
-              const ogTitle = $('meta[property="og:title"]').attr('content');
-              if (ogTitle) {
-                const authorMatch = ogTitle.match(/@([a-zA-Z0-9._]+)/);
-                if (authorMatch) author = authorMatch[1];
-              }
-            }
-          }
-        } catch {}
-      }
-
-      // 4. Method C: Instagram public oEmbed fallback
-      if (!thumbnailUrl || !description) {
-        try {
-          const oembedUrl = `https://api.instagram.com/oembed/?url=${encodeURIComponent(url)}`;
-          const oembedRes = await fetch(oembedUrl, {
-            headers: { 'User-Agent': this.BROWSER_UA },
-            signal: AbortSignal.timeout(3000)
-          });
-          if (oembedRes.ok) {
-            const data: any = await oembedRes.json();
-            if (data.thumbnail_url && !thumbnailUrl) thumbnailUrl = data.thumbnail_url;
-            if (data.title && !description) {
-              description = data.title;
-              if (!title) title = data.title.slice(0, 100);
-            }
-            if (data.author_name && !author) author = data.author_name;
-          }
-        } catch {}
-      }
-    }
-
-    const uniqueHashtags = [...new Set(hashtags)];
-    const textParts = [
-      author ? `Instagram Reel by @${author}` : null,
-      description,
-      uniqueHashtags.length > 0 ? `Tags: ${uniqueHashtags.map((t) => `#${t}`).join(' ')}` : null
-    ].filter(Boolean);
-
-    const fullExtractedText = textParts.join('\n\n') || (title ? `${title} (Instagram)` : 'Instagram Reel');
+    const note = clean(sharedText?.replace(/https?:\/\/\S+/gi, ''));
+    description ??= note;
+    title ??= note?.slice(0, 100) || null;
 
     return {
-      title: title || (author ? `Instagram Reel by @${author}` : 'Instagram Reel'),
-      description: description || null,
+      title,
+      description,
       thumbnail_url: thumbnailUrl,
-      cover_source: thumbnailUrl ? 'instagram_embed' : null,
+      cover_source: coverSource,
       cover_status: thumbnailUrl ? 'ready' : 'failed',
       author_name: author,
-      extracted_text: fullExtractedText,
+      extracted_text: description || title,
       platform: 'instagram'
     };
   }
@@ -496,10 +433,10 @@ export class ExtractorService {
     const fullExtractedText = [
       author ? `Tweet by ${author}` : null,
       description
-    ].filter(Boolean).join('\n\n') || title || 'X Post';
+    ].filter(Boolean).join('\n\n') || title;
 
     return {
-      title: title || (author ? `Post by ${author}` : 'X Post'),
+      title,
       description,
       thumbnail_url: selectedImage,
       cover_source: coverSource,
@@ -528,30 +465,9 @@ export class ExtractorService {
     }
 
     try {
-      const res = await fetch(url, {
-        headers: {
-          'User-Agent': this.BROWSER_UA,
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'
-        },
-        redirect: 'follow',
-        signal: AbortSignal.timeout(6000)
-      });
-
-      if (!res.ok || !isSafePublicUrl(res.url)) {
-        return {
-          title: null,
-          description: null,
-          thumbnail_url: null,
-          cover_source: null,
-          cover_status: 'failed',
-          author_name: null,
-          extracted_text: null,
-          platform: 'website'
-        };
-      }
-
-      const html = await res.text();
-      const $ = cheerio.load(html);
+      const page = await this.fetchPublicHtml(url, AbortSignal.timeout(6000));
+      if (!page) throw new Error('Public HTML unavailable');
+      const $ = cheerio.load(page.html);
 
       const rawTitle =
         $('meta[property="og:title"]').attr('content')?.trim() ||
@@ -560,15 +476,7 @@ export class ExtractorService {
         null;
 
       const isUrl = (s?: string | null) => Boolean(s && (s.startsWith('http://') || s.startsWith('https://')));
-      const title = rawTitle && !isUrl(rawTitle)
-        ? rawTitle
-        : (() => {
-            try {
-              return new URL(url).hostname.replace('www.', '');
-            } catch {
-              return 'Saved Article';
-            }
-          })();
+      const title = rawTitle && !isUrl(rawTitle) ? rawTitle : null;
 
       const description =
         $('meta[property="og:description"]').attr('content')?.trim() ||
@@ -583,9 +491,9 @@ export class ExtractorService {
 
       // Filter out tiny or logo images
       if (thumbnail) {
-        if (!isValidHttpUrl(thumbnail) || thumbnail.includes('favicon') || thumbnail.includes('.ico')) {
-          thumbnail = null;
-        }
+        const candidate = new URL(thumbnail, page.url);
+        thumbnail = isSafePublicUrl(candidate.href) && !candidate.username && !candidate.password
+          && !candidate.pathname.includes('favicon') && !candidate.pathname.endsWith('.ico') ? candidate.href : null;
       }
 
       const author =

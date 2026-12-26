@@ -33,7 +33,7 @@ import { LocalDbService } from '../services/local-db.service.js';
 import { useAuth } from '../context/AuthContext.js';
 import { useToast } from '../components/ui/Toast.js';
 import { bookmarkEvents } from '../services/bookmarkEvents.js';
-import type { Bookmark, CategoryCount } from '../types/index.js';
+import type { Bookmark } from '../types/index.js';
 
 interface CategoriesScreenProps {
   onSelectBookmark: (bookmark: Bookmark) => void;

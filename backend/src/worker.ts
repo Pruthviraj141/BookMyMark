@@ -18,6 +18,7 @@ export interface Env {
   GROQ_API_KEY_FALLBACK_1?: string;
   GROQ_API_KEY_FALLBACK_2?: string;
   GROQ_API_KEY_FALLBACK_3?: string;
+  GROQ_API_KEY_FALLBACK_4?: string;
   GROQ_API_KEYS?: string;
   GROQ_MODEL: string;
   CORS_ORIGINS?: string;
@@ -120,7 +121,9 @@ app.get('/api/link-preview', async (c) => {
     };
 
     const response = c.json(body, 200, {
-      'Cache-Control': 'public, max-age=3600, s-maxage=86400, stale-while-revalidate=43200',
+      'Cache-Control': metadata.thumbnail_url
+        ? 'public, max-age=900, s-maxage=3600'
+        : 'public, max-age=60, s-maxage=180',
       'X-Cache': 'MISS'
     });
 
@@ -206,7 +209,7 @@ app.get('/api/covers/:userId/:filename', async (c) => {
     status: 200,
     headers: {
       'Content-Type': contentType,
-      'Cache-Control': 'public, max-age=31536000, s-maxage=31536000, immutable',
+      'Cache-Control': 'public, max-age=3600, s-maxage=86400',
       'Access-Control-Allow-Origin': '*',
       'Cross-Origin-Resource-Policy': 'cross-origin',
       'X-Cache': 'MISS'
@@ -368,114 +371,107 @@ async function enrichBookmark(
   env: Env,
   force: boolean = false
 ) {
-  try {
-    // 1. Fetch current bookmark state and check for existing manual edits
-    const { data: currentBookmark } = await supabase
-      .from('bookmarks')
-      .select('category, tags, ai_status, cover_storage_path')
-      .eq('id', bookmarkId)
-      .eq('user_id', userId)
-      .maybeSingle();
-
-    if (currentBookmark?.ai_status === 'completed' && !force) {
-      return;
-    }
-
-    const hasCustomCategory =
-      currentBookmark?.category &&
-      currentBookmark.category !== 'Other' &&
-      currentBookmark.category !== 'Uncategorized';
-    const hasCustomTags =
-      Array.isArray(currentBookmark?.tags) && currentBookmark.tags.length > 0;
-
-    // Transition state to processing
-    await supabase
-      .from('bookmarks')
-      .update({ ai_status: 'processing', updated_at: new Date().toISOString() })
+  const row = () => supabase.from('bookmarks');
+  const updateBookmark = async (fields: Record<string, unknown>) => {
+    const { error } = await row()
+      .update({ ...fields, updated_at: new Date().toISOString() })
       .eq('id', bookmarkId)
       .eq('user_id', userId);
+    if (error) throw new Error('Could not update bookmark enrichment');
+  };
 
-    // 2. Extract textual metadata and cover URL
+  const { data: current, error: readError } = await row()
+    .select('title, description, extracted_text, ai_status, cover_storage_path, updated_at')
+    .eq('id', bookmarkId)
+    .eq('user_id', userId)
+    .maybeSingle();
+
+  if (readError || !current || (current.ai_status === 'completed' && !force)) return;
+
+  // Claim the row once, allowing recovery after an interrupted Worker invocation.
+  if (current.ai_status === 'processing'
+    && Date.now() - Date.parse(current.updated_at) < 120_000) return;
+  const { data: claim, error: claimError } = await row()
+    .update({ ai_status: 'processing', ai_evidence: null, updated_at: new Date().toISOString() })
+    .eq('id', bookmarkId)
+    .eq('user_id', userId)
+    .eq('ai_status', current.ai_status)
+    .eq('updated_at', current.updated_at)
+    .select('id')
+    .maybeSingle();
+  if (claimError || !claim) return;
+
+  try {
     const metadata = await ExtractorService.extract(url, sharedText);
+    const title = metadata.title && !/^https?:\/\//i.test(metadata.title) ? metadata.title : undefined;
+    if (title || metadata.description || metadata.extracted_text) {
+      await updateBookmark({
+        title,
+        description: metadata.description || undefined,
+        extracted_text: metadata.extracted_text || undefined
+      });
+    }
 
-    // 2b. Persist <=100KB cover to Supabase bookmark-covers storage (skip YouTube; CDN-cached via /api/covers)
-    let coverUpdate: {
-      cover_storage_path?: string;
-      cover_source?: string | null;
-      cover_status?: string;
-    } = {};
-
-    if ((!currentBookmark?.cover_storage_path || force) && metadata.thumbnail_url && metadata.platform !== 'youtube') {
+    const coverJob = (async () => {
+      if ((current.cover_storage_path && !force) || metadata.platform === 'youtube') return;
       const storedCover = await CoverService.persistCoverToStorage({
-        supabase,
-        userId,
-        bookmarkId,
-        thumbnailUrl: metadata.thumbnail_url,
-        platform: metadata.platform
+        supabase, userId, bookmarkId, thumbnailUrl: metadata.thumbnail_url, platform: metadata.platform
       });
       if (storedCover) {
-        coverUpdate = {
+        await updateBookmark({
           cover_storage_path: storedCover.cover_storage_path,
           cover_source: metadata.cover_source || metadata.platform,
           cover_status: storedCover.cover_status
-        };
+        });
+      } else if (!current.cover_storage_path) {
+        await updateBookmark({ cover_status: 'fallback' });
       }
-    }
+    })().catch(() => console.warn('Bookmark cover could not be saved', bookmarkId));
 
-    // 3. Classify with low-token text-only Groq model (with automatic fallback key rotation)
-    const aiResult = await GroqClassifierService.classify(
-      {
-        title: metadata.title,
-        description: metadata.description || sharedText,
-        sharedText: sharedText,
-        extractedText: metadata.extracted_text,
+    try {
+      const hostname = new URL(url).hostname.replace(/^www\./, '');
+      const storedTitle = current.title?.trim();
+      const genericTitle = !storedTitle || storedTitle === hostname
+        || /^(?:https?:\/\/|(?:Instagram Reel|X Post|YouTube Video|Reddit Post|TikTok Video|Saved Bookmark)$)/i.test(storedTitle);
+      const aiResult = await GroqClassifierService.classify({
+        title: title || (genericTitle ? null : storedTitle),
+        description: metadata.description || current.description,
+        sharedText,
+        extractedText: metadata.extracted_text || current.extracted_text,
         authorName: metadata.author_name,
         platform: metadata.platform
-      },
-      GroqClassifierService.collectApiKeys(env),
-      env.GROQ_MODEL
-    );
+      }, GroqClassifierService.collectApiKeys(env), env.GROQ_MODEL);
 
-    // 4. Update bookmark in Supabase, preserving manual tags/categories
-    const finalStatus = aiResult.insufficient_content ? 'insufficient_content' : 'completed';
-
-    const cleanWorkerTitle = metadata.title && !metadata.title.startsWith('http')
-      ? metadata.title
-      : (aiResult.topic && !aiResult.topic.startsWith('http') ? aiResult.topic : undefined);
-
-    await supabase
-      .from('bookmarks')
-      .update({
-        title: cleanWorkerTitle,
-        description: metadata.description || undefined,
-        extracted_text: metadata.extracted_text || undefined,
-        category: hasCustomCategory ? currentBookmark.category : aiResult.category,
-        tags: hasCustomTags ? currentBookmark.tags : aiResult.tags,
-        content_type: aiResult.content_type,
-        summary: aiResult.summary,
-        ai_status: finalStatus,
-        ai_confidence: aiResult.confidence,
-        ...coverUpdate,
-        updated_at: new Date().toISOString()
-      })
-      .eq('id', bookmarkId)
-      .eq('user_id', userId);
-  } catch (err: any) {
-    console.error(`Enrichment failed for ${bookmarkId}:`, err?.message || err);
-    try {
-      const sanitizedMsg = (err?.message || 'Classification unavailable').slice(0, 80);
-      await supabase
-        .from('bookmarks')
-        .update({
-          ai_status: 'failed',
-          ai_evidence: sanitizedMsg,
-          updated_at: new Date().toISOString()
-        })
-        .eq('id', bookmarkId)
-        .eq('user_id', userId);
-    } catch {
-      // Ignore background failure
+      if (aiResult.insufficient_content) {
+        await updateBookmark({
+          ai_status: 'insufficient_content',
+          ai_evidence: 'No public caption or descriptive text was available.'
+        });
+      } else {
+        const { data: latest, error } = await row().select('category, tags')
+          .eq('id', bookmarkId)
+          .eq('user_id', userId)
+          .maybeSingle();
+        if (error || !latest) throw new Error('Could not read bookmark categories');
+        await updateBookmark({
+          category: latest.category && !['Other', 'Uncategorized'].includes(latest.category) ? undefined : aiResult.category,
+          tags: latest.tags?.length ? undefined : aiResult.tags,
+          content_type: aiResult.content_type,
+          summary: aiResult.summary,
+          ai_status: 'completed',
+          ai_confidence: aiResult.confidence,
+          ai_evidence: null
+        });
+      }
+    } finally {
+      await coverJob;
     }
+  } catch {
+    console.warn('Bookmark enrichment could not finish', bookmarkId);
+    await updateBookmark({
+      ai_status: 'failed',
+      ai_evidence: 'Enrichment could not finish. Try again later.'
+    }).catch(() => console.warn('Bookmark status could not be updated', bookmarkId));
   }
 }
 

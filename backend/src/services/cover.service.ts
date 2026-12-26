@@ -70,10 +70,11 @@ export class CoverService {
     }
 
     try {
+      const deadline = Date.now() + 8500;
       const res = await fetch(imageUrl, {
         headers,
-        redirect: 'follow',
-        signal: AbortSignal.timeout(7000)
+        redirect: 'error',
+        signal: AbortSignal.timeout(4500)
       });
 
       const finalUrl = res.url || imageUrl;
@@ -91,16 +92,11 @@ export class CoverService {
         return null;
       }
 
-      const arrayBuf = await res.arrayBuffer();
-      if (arrayBuf.byteLength === 0 || arrayBuf.byteLength > MAX_SOURCE_FETCH_BYTES) {
-        return null;
-      }
-
-      // 1. Already <= 100 KB -> store directly without extra CPU/network hops
-      if (arrayBuf.byteLength <= MAX_COVER_BYTES) {
+      const bytes = await this.readSmallImage(res);
+      if (bytes?.byteLength) {
         const normalizedMime = rawMime === 'image/jpg' ? 'image/jpeg' : rawMime;
         return {
-          bytes: new Uint8Array(arrayBuf),
+          bytes,
           contentType: normalizedMime,
           ext: EXT_BY_MIME[normalizedMime] || 'jpg',
           compressed: false
@@ -108,15 +104,11 @@ export class CoverService {
       }
 
       // 2. Over 100 KB -> adaptive WebP downscale ladder until <= 100 KB
-      const attempts = [
-        { width: 640, quality: 75 },
-        { width: 520, quality: 65 },
-        { width: 420, quality: 55 },
-        { width: 320, quality: 45 }
-      ];
-
+      const attempts = [{ width: 520, quality: 65 }, { width: 320, quality: 45 }];
       for (const step of attempts) {
-        const compressed = await this.fetchResizedWebp(imageUrl, step.width, step.quality);
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        const compressed = await this.fetchResizedWebp(imageUrl, step.width, step.quality, Math.min(3500, remaining));
         if (compressed && compressed.byteLength > 0 && compressed.byteLength <= MAX_COVER_BYTES) {
           return {
             bytes: compressed,
@@ -133,13 +125,39 @@ export class CoverService {
     }
   }
 
+  private static async readSmallImage(response: Response): Promise<Uint8Array | null> {
+    const reader = response.body?.getReader();
+    if (!reader) return null;
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > MAX_COVER_BYTES) return null;
+        chunks.push(value);
+      }
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+    const image = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      image.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return image;
+  }
+
   /**
    * Uses wsrv.nl edge image optimizer to resize & convert oversized public covers (> 100 KB) to WebP.
    */
   private static async fetchResizedWebp(
     sourceUrl: string,
     width: number,
-    quality: number
+    quality: number,
+    timeout: number
   ): Promise<Uint8Array | null> {
     try {
       const optimizerUrl = `https://wsrv.nl/?url=${encodeURIComponent(sourceUrl)}&w=${width}&output=webp&q=${quality}&we`;
@@ -148,15 +166,14 @@ export class CoverService {
           'User-Agent': this.BROWSER_UA,
           Accept: 'image/webp,image/*;q=0.8'
         },
-        signal: AbortSignal.timeout(6000)
+        signal: AbortSignal.timeout(timeout)
       });
 
       if (!res.ok) return null;
       const mime = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
-      if (!mime.startsWith('image/')) return null;
+      if (mime !== 'image/webp') return null;
 
-      const buf = await res.arrayBuffer();
-      return buf.byteLength > 0 ? new Uint8Array(buf) : null;
+      return await this.readSmallImage(res);
     } catch {
       return null;
     }
