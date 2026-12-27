@@ -4,6 +4,33 @@ import { ExtractorService } from '../src/services/extractor.service.js';
 import { isSafePublicUrl, normalizeUrl, extractUrlFromText } from '../src/utils/url.utils.js';
 
 describe('MetadataService & URL Security', () => {
+  it('returns Instagram metadata as soon as the public page head arrives', async () => {
+    const cancel = vi.fn();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const encoder = new TextEncoder();
+        controller.enqueue(encoder.encode(
+          '<head><meta property="og:description" content="Growing basil in pots.">'
+          + '<meta property="og:image" content="https://scontent.cdninstagram.com/basil.jpg"></he'
+        ));
+        controller.enqueue(encoder.encode('ad>'));
+      },
+      cancel
+    });
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(stream, {
+      headers: { 'Content-Type': 'text/html' }
+    }));
+    try {
+      const result = await ExtractorService.extract('https://www.instagram.com/reel/Basil/');
+      expect(result.description).toBe('Growing basil in pots.');
+      expect(result.cover_status).toBe('ready');
+      expect(fetchMock).toHaveBeenCalledOnce();
+      expect(cancel).toHaveBeenCalledOnce();
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
+
   it('uses the matching Instagram post embed when the public page has no image', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(new Response('<meta property="og:description" content="A guide to urban gardening.">', {

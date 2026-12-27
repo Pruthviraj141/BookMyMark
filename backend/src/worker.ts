@@ -286,6 +286,19 @@ const enrichSchema = z.object({
   force: z.boolean().optional().nullable()
 }).optional();
 
+const enrichmentColumns = 'id, original_url, shared_text, title, description, extracted_text, ai_status, cover_storage_path, updated_at';
+type EnrichmentRow = {
+  id: string;
+  original_url: string;
+  shared_text: string | null;
+  title: string | null;
+  description: string | null;
+  extracted_text: string | null;
+  ai_status: string;
+  cover_storage_path: string | null;
+  updated_at: string;
+};
+
 async function handleEnrich(c: any) {
   const supabase = c.get('supabase') as SupabaseClient;
   const userId = c.get('userId') as string;
@@ -299,17 +312,17 @@ async function handleEnrich(c: any) {
   // 1. Fetch bookmark under user's RLS context to confirm ownership
   let { data: bookmark, error } = await supabase
     .from('bookmarks')
-    .select('*')
+    .select(enrichmentColumns)
     .eq('id', bookmarkId)
     .eq('user_id', userId)
     .maybeSingle();
 
   // Retry once with a brief backoff in case of read replica propagation delay
-  if (!bookmark) {
+  if (!bookmark && !error) {
     await new Promise((r) => setTimeout(r, 400));
     const retry = await supabase
       .from('bookmarks')
-      .select('*')
+      .select(enrichmentColumns)
       .eq('id', bookmarkId)
       .eq('user_id', userId)
       .maybeSingle();
@@ -340,9 +353,8 @@ async function handleEnrich(c: any) {
 
   c.executionCtx.waitUntil(
     enrichBookmark(
-      bookmark.id,
+      bookmark,
       userId,
-      bookmark.original_url,
       sharedText || bookmark.shared_text,
       adminClient,
       c.env,
@@ -363,14 +375,14 @@ app.post('/api/bookmarks/:id/reprocess', requireAuth, handleEnrich);
 
 // Helper for background text enrichment (No image storage, text-only Groq)
 async function enrichBookmark(
-  bookmarkId: string,
+  current: EnrichmentRow,
   userId: string,
-  url: string,
   sharedText: string | null | undefined,
   supabase: SupabaseClient,
   env: Env,
   force: boolean = false
 ) {
+  const { id: bookmarkId, original_url: url } = current;
   const row = () => supabase.from('bookmarks');
   const updateBookmark = async (fields: Record<string, unknown>) => {
     const { error } = await row()
@@ -380,13 +392,13 @@ async function enrichBookmark(
     if (error) throw new Error('Could not update bookmark enrichment');
   };
 
-  const { data: current, error: readError } = await row()
-    .select('title, description, extracted_text, ai_status, cover_storage_path, updated_at')
-    .eq('id', bookmarkId)
-    .eq('user_id', userId)
-    .maybeSingle();
-
-  if (readError || !current || (current.ai_status === 'completed' && !force)) return;
+  const markFailed = async () => {
+    console.warn('Bookmark enrichment could not finish', bookmarkId);
+    await updateBookmark({
+      ai_status: 'failed',
+      ai_evidence: 'Enrichment could not finish. Try again later.'
+    }).catch(() => console.warn('Bookmark status could not be updated', bookmarkId));
+  };
 
   // Claim the row once, allowing recovery after an interrupted Worker invocation.
   if (current.ai_status === 'processing'
@@ -402,15 +414,15 @@ async function enrichBookmark(
   if (claimError || !claim) return;
 
   try {
-    const metadata = await ExtractorService.extract(url, sharedText);
+    const metadata = await ExtractorService.extract(url, sharedText, null, { fastInstagram: !force });
     const title = metadata.title && !/^https?:\/\//i.test(metadata.title) ? metadata.title : undefined;
-    if (title || metadata.description || metadata.extracted_text) {
-      await updateBookmark({
+    const metadataJob = title || metadata.description || metadata.extracted_text
+      ? updateBookmark({
         title,
         description: metadata.description || undefined,
         extracted_text: metadata.extracted_text || undefined
-      });
-    }
+      }).catch(() => console.warn('Bookmark metadata could not be saved', bookmarkId))
+      : Promise.resolve();
 
     const coverJob = (async () => {
       if ((current.cover_storage_path && !force) || metadata.platform === 'youtube') return;
@@ -438,10 +450,10 @@ async function enrichBookmark(
         description: metadata.description || current.description,
         sharedText,
         extractedText: metadata.extracted_text || current.extracted_text,
-        authorName: metadata.author_name,
         platform: metadata.platform
       }, GroqClassifierService.collectApiKeys(env), env.GROQ_MODEL);
 
+      await metadataJob;
       if (aiResult.insufficient_content) {
         await updateBookmark({
           ai_status: 'insufficient_content',
@@ -463,15 +475,13 @@ async function enrichBookmark(
           ai_evidence: null
         });
       }
+    } catch {
+      await markFailed();
     } finally {
-      await coverJob;
+      await Promise.all([metadataJob, coverJob]);
     }
   } catch {
-    console.warn('Bookmark enrichment could not finish', bookmarkId);
-    await updateBookmark({
-      ai_status: 'failed',
-      ai_evidence: 'Enrichment could not finish. Try again later.'
-    }).catch(() => console.warn('Bookmark status could not be updated', bookmarkId));
+    await markFailed();
   }
 }
 

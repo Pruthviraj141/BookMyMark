@@ -28,7 +28,7 @@ export class AiService {
         description: current.description,
         sharedText: current.shared_text,
         extractedText: current.extracted_text,
-        authorName: current.author_name
+        platform: current.platform
       });
 
       if (result.insufficient_content) {

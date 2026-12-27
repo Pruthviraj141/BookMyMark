@@ -20,7 +20,8 @@ export class ExtractorService {
   private static async fetchPublicHtml(
     initialUrl: string,
     signal: AbortSignal,
-    allowUrl = isSafePublicUrl
+    allowUrl = isSafePublicUrl,
+    headOnly = false
   ): Promise<{ html: string; url: string } | null> {
     let url = initialUrl;
     for (let redirects = 0; redirects <= 3; redirects++) {
@@ -53,14 +54,20 @@ export class ExtractorService {
         while (remaining > 0) {
           const { value, done } = await reader.read();
           if (done) break;
-          chunks.push(decoder.decode(value.subarray(0, remaining), { stream: true }));
+          const chunk = decoder.decode(value.subarray(0, remaining), { stream: true });
+          const tail = chunks.at(-1)?.slice(-8) || '';
+          chunks.push(chunk);
           remaining -= value.byteLength;
+          // Instagram's Open Graph fields are in the head. Leave embed captions in the body intact.
+          if (headOnly && /<\/head\s*>/i.test(tail + chunk)) break;
         }
       } finally {
         await reader.cancel().catch(() => {});
       }
       chunks.push(decoder.decode());
-      return { html: chunks.join(''), url };
+      const html = chunks.join('');
+      const headEnd = headOnly ? html.search(/<\/head\s*>/i) : -1;
+      return { html: headEnd >= 0 ? html.slice(0, headEnd) : html, url };
     }
     return null;
   }
@@ -71,7 +78,8 @@ export class ExtractorService {
   static async extract(
     targetUrl: string,
     sharedText?: string | null,
-    providedImageUrl?: string | null
+    providedImageUrl?: string | null,
+    options?: { fastInstagram?: boolean }
   ): Promise<EnrichedMetadata> {
     const platform = PlatformService.detectPlatform(targetUrl);
 
@@ -96,7 +104,7 @@ export class ExtractorService {
     }
 
     if (platform === 'instagram') {
-      const igResult = await this.resolveInstagram(targetUrl, sharedText);
+      const igResult = await this.resolveInstagram(targetUrl, sharedText, options?.fastInstagram);
       if (igResult) return { ...igResult, platform };
     }
 
@@ -204,9 +212,10 @@ export class ExtractorService {
   /** Resolve public Instagram pages first, then their matching public embed. */
   private static async resolveInstagram(
     url: string,
-    sharedText?: string | null
+    sharedText?: string | null,
+    fast = false
   ): Promise<EnrichedMetadata> {
-    const deadline = Date.now() + 7500;
+    const deadline = Date.now() + (fast ? 4600 : 7500);
     const instagramOnly = (candidate: string) => {
       const host = new URL(candidate).hostname;
       return host === 'instagram.com' || host.endsWith('.instagram.com')
@@ -216,10 +225,11 @@ export class ExtractorService {
       const match = new URL(candidate).pathname.match(/^\/(reels?|p|tv)\/([a-z0-9_-]+)(?:\/|$)/i);
       return match ? '/' + (match[1].toLowerCase() === 'reels' ? 'reel' : match[1].toLowerCase()) + '/' + match[2] + '/' : null;
     };
-    const fetchPage = async (candidate: string) => {
+    const fetchPage = async (candidate: string, headOnly = false) => {
       const remaining = deadline - Date.now();
       if (remaining <= 0) return null;
-      return this.fetchPublicHtml(candidate, AbortSignal.timeout(Math.min(4000, remaining)), instagramOnly).catch(() => null);
+      const signal = AbortSignal.timeout(Math.min(fast ? 2600 : 4000, remaining));
+      return this.fetchPublicHtml(candidate, signal, instagramOnly, headOnly).catch(() => null);
     };
     const clean = (text?: string | null) => {
       const value = text?.replace(/\s+/g, ' ').trim();
@@ -240,7 +250,7 @@ export class ExtractorService {
     };
 
     let path = itemPath(url);
-    const direct = await fetchPage(path ? 'https://www.instagram.com' + path : url);
+    const direct = await fetchPage(path ? 'https://www.instagram.com' + path : url, true);
     path ??= direct ? itemPath(direct.url) : null;
     let title: string | null = null;
     let description: string | null = null;
@@ -266,7 +276,8 @@ export class ExtractorService {
         thumbnailUrl = image;
         coverSource = embedded ? 'instagram_embed' : 'instagram_opengraph';
       }
-      description ??= clean(caption) || clean(meta('og:description')) || clean(meta('twitter:description'));
+      // Prefer the actual caption over engagement counters and truncated Open Graph copy.
+      description = clean(caption) || description || clean(meta('og:description')) || clean(meta('twitter:description'));
       title ??= clean(caption)?.slice(0, 100) || ogTitle;
       author ??= clean($('.UsernameText').first().text()) || ogTitle?.match(/@([\w.]+)/)?.[1] || null;
     };
